@@ -22,7 +22,8 @@ final class MediaService {
     var sourceIcon: NSImage?
     var timeline: MediaTimeline?
     var message: String?
-    var refreshing = false
+    /// A read is under way. A change announced meanwhile is read the moment it's done.
+    private(set) var refreshing = false { didSet { if !refreshing { readWaitingChange() } } }
     /// Music and Spotify over Apple Events, which makes macOS ask for Automation access. Off until someone agrees.
     var playerAccess = false {
         didSet { if playerAccess != oldValue, started { artworkKey = ""; refresh() } }
@@ -104,7 +105,7 @@ final class MediaService {
     var holdingScrubber: Bool { scrubbing || scrubPosition != nil }
     private var identifier = ""
     private var playerPath = ""
-    private(set) var commandPending = false
+    private(set) var commandPending = false { didSet { if !commandPending { readWaitingChange() } } }
     @ObservationIgnored var snapshotReader: @Sendable () async -> SystemMediaSnapshot? = { await SystemMediaBridge.snapshot() }
     @ObservationIgnored var playbackTransport: @Sendable (MediaPlaybackRequest, Bool) async -> MediaCommandResult = { request, system in
         system ? await SystemMediaBridge.send(request) : await PlayerAutomation.command(request)
@@ -172,38 +173,41 @@ final class MediaService {
         for name in ["com.apple.Music.playerInfo", "com.spotify.client.PlaybackStateChanged"] {
             observers.append(DistributedNotificationCenter.default().addObserver(forName: .init(name), object: nil, queue: .main) { [weak self] _ in
                 // The player announced a change itself, so what's on the island is worth reading again.
-                Task { @MainActor in self?.playbackChanged() }
+                Task { @MainActor in self?.announced() }
             })
         }
         // Nothing asks what's playing on a timer: the helper announces every change, Music and Spotify announce their
         // own, and the position moves on locally. Waking up is the one moment worth a look of its own.
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
             wakeObservers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.playbackChanged() }
+                Task { @MainActor in self?.announced() }
             })
         }
-        NowPlayingHelper.shared.onChange = { [weak self] in Task { @MainActor in self?.playbackChanged() } }
+        NowPlayingHelper.shared.onChange = { [weak self] in Task { @MainActor in self?.announced() } }
         NowPlayingHelper.shared.keepListening()
         refresh()
     }
     private var wakeObservers: [NSObjectProtocol] = []
-    private var changeTask: Task<Void, Never>?
-    /// Something changed: read now, or as soon as the read or command already under way is done.
-    private func playbackChanged() {
+    /// One still on its way when Now Playing was turned off is dropped: reading then would start the helper again.
+    private func announced() { if started { playbackChanged() } }
+    /// Something changed that no read has seen yet. Cleared by the next read to start.
+    @ObservationIgnored private var changeWaiting = false
+    /// Something changed: read now, or the moment the read or command already under way is done. Nothing waits on
+    /// a timer for that, and changes that arrive together are read once.
+    func playbackChanged() {
         chooser.checkShownAgain = true
         sleepTimer.playbackChanged()
-        guard changeTask == nil else { return }
-        changeTask = Task { [weak self] in
-            for _ in 0..<30 {
-                guard let self, !Task.isCancelled else { return }
-                if !self.refreshing && !self.commandPending { self.changeTask = nil; self.refresh(); return }
-                try? await Task.sleep(for: .milliseconds(100))
-            }
-            self?.changeTask = nil
-        }
+        changeWaiting = true
+        readWaitingChange()
+    }
+    private func readWaitingChange() {
+        guard changeWaiting, !refreshing, !commandPending else { return }
+        refresh()
     }
     func refresh() {
         guard !refreshing, !commandPending else { return }
+        // This read sees everything that changed until now.
+        changeWaiting = false
         refreshing = true
         let currentGeneration = generation
         let selection = selectionRevision
@@ -249,7 +253,7 @@ final class MediaService {
             let sameTrack = native.title == self.title && native.source == self.source
             self.title = native.title; self.artist = native.artist; self.playing = native.playing
             self.setSource(native.source.isEmpty ? nil : native.source, name: native.source == "com.spotify.client" ? "Spotify" : native.source == "com.apple.Music" ? "Music" : String(localized: "Now Playing"))
-            if let image = native.artwork.flatMap({ NSImage(data: $0) }) { self.artwork = image } else if !sameTrack { self.artwork = nil }
+            if let image = native.artwork.flatMap(MediaCover.image) { self.artwork = image } else if !sameTrack { self.artwork = nil }
             self.message = nil
         }
     }
@@ -284,7 +288,7 @@ final class MediaService {
             if value.usable { timeline = value }
         }
         // Sent with every reading; only worth decoding for a new track, or when there's no cover yet.
-        if coverChanged || artwork == nil, let encoded = snapshot.artwork, let data = Data(base64Encoded: encoded), data.count < 2_000_000, let image = NSImage(data: data) { artwork = image; rememberCover(image) }
+        if coverChanged || artwork == nil, let encoded = snapshot.artwork, let data = Data(base64Encoded: encoded), data.count < 2_000_000, let image = MediaCover.image(data) { artwork = image; rememberCover(image) }
         message = nil
     }
     private func setSource(_ bundle: String?, name: String, parent: String? = nil) {
@@ -306,7 +310,7 @@ final class MediaService {
             let result = await PlayerAutomation.snapshot(runningPlayers: PlayerAutomation.runningPlayers().intersection([source]))
             guard !Task.isCancelled, let self, self.generation == currentGeneration, self.source == source, self.title == expectedTitle,
                   result?.title == expectedTitle, result?.source == source else { return }
-            if let data = result?.artwork, let image = NSImage(data: data) { self.artwork = image; self.rememberCover(image) }
+            if let data = result?.artwork, let image = MediaCover.image(data) { self.artwork = image; self.rememberCover(image) }
         }
     }
     private func clearPlayback() {
@@ -316,13 +320,12 @@ final class MediaService {
         artworkTask?.cancel()
     }
     func stop() {
-        generation += 1
+        generation += 1; changeWaiting = false
         sleepTimer.cancel(); selectionLoading = false
         updateTask?.cancel(); updateTask = nil; refreshing = false
         started = false; artworkTask?.cancel(); commandTask?.cancel()
         observers.forEach { DistributedNotificationCenter.default().removeObserver($0) }; observers.removeAll()
         wakeObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }; wakeObservers.removeAll()
-        changeTask?.cancel(); changeTask = nil
         NowPlayingHelper.shared.onChange = nil; NowPlayingHelper.shared.stop()
         commandPending = false; chooser.forget()
         clearPlayback(); message = nil; systemAvailable = false
@@ -346,11 +349,12 @@ final class MediaService {
         let usesSystem = systemTransport
         let currentGeneration = generation
         let transport = playbackTransport
-        // Discard a read started before this click, rather than painting stale
-        // playing/paused state over the command's eventual result.
-        updateTask?.cancel(); refreshing = false
         commandTask?.cancel()
         commandPending = true
+        // Discard a read started before this click, rather than painting stale playing/paused state over the command's
+        // eventual result. Whatever it was reading is read again once the command is done.
+        if refreshing { changeWaiting = true }
+        updateTask?.cancel(); refreshing = false
         commandTask = Task { [weak self] in
             let result = await transport(request, usesSystem)
             guard !Task.isCancelled, let self, self.generation == currentGeneration else { return }

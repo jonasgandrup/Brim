@@ -63,7 +63,10 @@ final class NotchController {
     /// Whether the drag over the island carries files (which can go to the shelf or AirDrop) or clipboard content.
     var dropIsFiles = false
     var dropZone = DropZone.shelf
-    var airDropAvailable: Bool { NSSharingService(named: .sendViaAirDrop) != nil }
+    /// Whether this Mac has AirDrop at all, which doesn't change while Brim runs. Asked once: the island reads it on every
+    /// redraw and through every moment of a drag.
+    private static let hasAirDrop = NSSharingService(named: .sendViaAirDrop) != nil
+    var airDropAvailable: Bool { Self.hasAirDrop }
     var fileDragActive = false
     var dragPollTimer: Timer?
     var dragStartChangeCount = 0
@@ -179,7 +182,7 @@ final class NotchController {
         presentationChanged()
     }
     private func presentationChanged() {
-        toolOpenTask?.cancel()
+        toolOpenTask?.cancel(); pendingTool = nil
         hoverTask?.cancel(); hoverTask = nil
         collapseTask?.cancel()
         if presentationMode {
@@ -301,6 +304,8 @@ final class NotchController {
     let keys = IslandKeys()
     private var panelKeyObserver: NSObjectProtocol?
     var toolOpenTask: Task<Void, Never>?
+    /// A tool asked for while the island was away (tucked into the camera, or the Mac locked), opened when it's back.
+    @ObservationIgnored var pendingTool: (tool: ToolShortcuts.Tool, fromKeyboard: Bool, at: TimeInterval)?
 
     // MARK: Lifecycle
 
@@ -406,7 +411,7 @@ final class NotchController {
                 Task { @MainActor in
                     self?.suspended = locked
                     if locked { self?.setExpanded(false); self?.panel?.orderOut(nil) }
-                    else { self?.updateInteraction(scheduleHover: false) }
+                    else { self?.updateInteraction(scheduleHover: false); self?.openPendingTool() }
                 }
             })
         }
@@ -596,7 +601,7 @@ final class NotchController {
     func stop() {
         screenshots.stop(); calendar.stop(); transfers.stop()
         bluetooth.stop(); moments.stop(); activities.clear()
-        toolOpenTask?.cancel(); toolOpenTask = nil; keys.stop()
+        toolOpenTask?.cancel(); toolOpenTask = nil; pendingTool = nil; keys.stop()
         idleHideTask?.cancel(); idleHideTask = nil
         shelf.actions.closePreview()
         systemMenuDepth = 0
@@ -761,6 +766,7 @@ final class NotchController {
             guard !Task.isCancelled else { return }
             self.transitionPhase = .settled
             withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .smooth(duration: 0.22, extraBounce: 0)) { self.surfaceReveal = 1 }
+            self.openPendingTool()
         }
     }
 

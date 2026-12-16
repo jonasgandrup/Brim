@@ -7,27 +7,32 @@ import CoreAudio
 extension NotchController {
     // MARK: Opening tools
     func openTool(_ tool: ToolShortcuts.Tool, fromKeyboard: Bool = false) {
+        pendingTool = (tool, fromKeyboard, ProcessInfo.processInfo.systemUptime)
+        // A turn later, once the menu or shortcut that asked has finished with its event.
         toolOpenTask?.cancel()
         toolOpenTask = Task { [weak self] in
-            // A shortcut pressed while the island is away opens the tool once it's back.
-            for _ in 0..<100 {
-                guard !Task.isCancelled, let self, self.panel != nil, !self.presentationMode else { return }
-                if !self.transitioning && !self.suspended {
-                    switch tool {
-                    case .island: self.openInContext()
-                    case .nowPlaying: self.selectedTab = .music
-                    case .files: self.selectedTab = .files
-                    case .clipboard: self.selectedTab = .clipboard
-                    case .clock: self.selectedTab = .timer
-                    case .transfers: self.selectedTab = .transfers
-                    }
-                    if tool != .island { self.openFromMenu() }
-                    if fromKeyboard && self.expanded { self.startKeyboardSession() }
-                    return
-                }
-                try? await Task.sleep(for: .milliseconds(50))
-            }
+            guard !Task.isCancelled else { return }
+            self?.openPendingTool()
         }
+    }
+    /// A shortcut pressed while the island is away opens its tool once it's back: growing out of the camera and
+    /// unlocking call this again, so nothing checks in the meantime. One that waited more than a few seconds is dropped,
+    /// since by then it's no longer what you were reaching for.
+    func openPendingTool() {
+        guard let pending = pendingTool else { return }
+        guard panel != nil, !presentationMode, ProcessInfo.processInfo.systemUptime - pending.at < 5 else { pendingTool = nil; return }
+        guard !transitioning, !suspended else { return }
+        pendingTool = nil
+        switch pending.tool {
+        case .island: openInContext()
+        case .nowPlaying: selectedTab = .music
+        case .files: selectedTab = .files
+        case .clipboard: selectedTab = .clipboard
+        case .clock: selectedTab = .timer
+        case .transfers: selectedTab = .transfers
+        }
+        if pending.tool != .island { openFromMenu() }
+        if pending.fromKeyboard && expanded { startKeyboardSession() }
     }
     // MARK: System events
 

@@ -112,7 +112,7 @@ struct IslandView: View {
             } label: {
                 leadingActivity.frame(width: 38, height: layout.headerHeight).contentShape(Rectangle())
             }.buttonStyle(.plain)
-                .accessibilityLabel(!controller.expanded && controller.clickOpensApp(dualActivities ? .music : controller.compactLeadingTab) ? "Open \(media.sourceName)" : dualActivities ? "Open Now Playing" : controller.expanded ? "Collapse island" : "Open \(controller.compactLeadingTab == .timer ? "Clock" : "island")")
+                .accessibilityLabel(!controller.expanded && controller.clickOpensApp(dualActivities ? .music : controller.compactLeadingTab) ? "Open \(media.sourceName)" : dualActivities ? "Open Now Playing" : controller.expanded ? "Collapse island" : controller.compactLeadingTab == .timer ? "Open Clock" : "Open island")
             Spacer(minLength: 0)
             if layout.hasHardwareNotch {
                 // Keep all controls outside the actual, physically occluded camera region.

@@ -440,3 +440,43 @@ private actor PlaybackFeed {
     #expect(!helper.trusted)
     #expect(!helper.isRunning)
 }
+
+private actor ReadCounter {
+    private(set) var count = 0
+    func read(_ player: MediaPlayer) async -> SystemMediaSnapshot? {
+        count += 1
+        try? await Task.sleep(for: .milliseconds(30))
+        return session(player)
+    }
+}
+
+@Test @MainActor func changesAnnouncedDuringAReadAreReadOnceItEnds() async {
+    let reads = ReadCounter()
+    let media = MediaService()
+    media.playersReader = { [] }
+    media.playerReader = { _ in nil }
+    media.isBrowser = { _ in false }
+    media.snapshotReader = { await reads.read(playerA) }
+    media.refresh()
+    // Both arrive while the first read is under way: one more read, right after it, covers them.
+    media.playbackChanged(); media.playbackChanged()
+    for _ in 0..<100 {
+        if await reads.count == 2, !media.refreshing { break }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    try? await Task.sleep(for: .milliseconds(80))
+    #expect(await reads.count == 2)
+    #expect(media.source == playerA.source)
+    media.stop()
+}
+
+@Test @MainActor func bigCoversAreDecodedAtTheSizeTheyreShown() throws {
+    let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1200, pixelsHigh: 1200, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+    let png = try #require(bitmap.representation(using: .png, properties: [:]))
+    let media = MediaService()
+    var snapshot = session(playerA); snapshot.artwork = png.base64EncodedString()
+    media.apply(snapshot)
+    let cover = try #require(media.artwork?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+    #expect(max(cover.width, cover.height) == MediaCover.maxPixels)
+    media.stop()
+}
