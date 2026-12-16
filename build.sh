@@ -12,19 +12,22 @@ export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/module-cache"
 swift build --disable-sandbox --build-system native --cache-path "$PWD/.build/spm-cache" --manifest-cache local -c "$configuration"
 binary_directory="$(swift build --disable-sandbox --build-system native --cache-path "$PWD/.build/spm-cache" --manifest-cache local -c "$configuration" --show-bin-path)"
 app="$PWD/dist/Brim.app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$binary_directory/Brim" "$app/Contents/MacOS/.Brim.build"
-mv -f "$app/Contents/MacOS/.Brim.build" "$app/Contents/MacOS/Brim"
-cp Resources/Info.plist "$app/Contents/Info.plist"
-cp THIRD_PARTY_NOTICES.md "$app/Contents/Resources/THIRD_PARTY_NOTICES.md"
-cp scripts/brim "$app/Contents/Resources/brim"
-if [[ -f Resources/Brim.icns ]]; then cp Resources/Brim.icns "$app/Contents/Resources/Brim.icns"; fi
+# The bundle is put together and signed in a folder of its own, then copied into dist/. A project on the Desktop or in
+# Documents may be synced by iCloud Drive, which tags files with extended attributes codesign refuses as "detritus",
+# and tags them again after they're cleared. Nothing is copied with its attributes, so none reach the bundle.
+stage="$(mktemp -d "${TMPDIR:-/tmp}/brim-build.XXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+bundle="$stage/Brim.app"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
+cp -X "$binary_directory/Brim" "$bundle/Contents/MacOS/Brim"
+cp -X Resources/Info.plist "$bundle/Contents/Info.plist"
+cp -X THIRD_PARTY_NOTICES.md "$bundle/Contents/Resources/THIRD_PARTY_NOTICES.md"
+cp -X scripts/brim "$bundle/Contents/Resources/brim"
+if [[ -f Resources/Brim.icns ]]; then cp -X Resources/Brim.icns "$bundle/Contents/Resources/Brim.icns"; fi
 # Translations: one folder per language (English is the development language, Danish is translated).
-for lproj in Resources/*.lproj; do rm -rf "$app/Contents/Resources/$(basename "$lproj")"; cp -R "$lproj" "$app/Contents/Resources/"; done
-printf 'APPL????' > "$app/Contents/PkgInfo"
-# Finder and iCloud Drive (a project on the Desktop, say) leave extended attributes on files, which codesign refuses
-# as "detritus". Nothing in the bundle needs one.
-xattr -cr "$app" 2>/dev/null || true
+for lproj in Resources/*.lproj; do cp -R -X "$lproj" "$bundle/Contents/Resources/"; done
+printf 'APPL????' > "$bundle/Contents/PkgInfo"
+xattr -cr "$bundle" 2>/dev/null || true
 # Developer ID / Apple Development can be supplied explicitly for distribution.
 # Default local builds reuse one project-only certificate so the designated
 # requirement stays stable across source changes and clean builds.
@@ -34,9 +37,13 @@ if [[ -n "${BRIM_SIGN_IDENTITY:-}" ]]; then
   if [[ "${BRIM_HARDENED:-0}" == "1" ]]; then
     sign_flags+=(--options runtime --timestamp --entitlements Resources/Brim.entitlements)
   fi
-  codesign "${sign_flags[@]}" "$app"
+  codesign "${sign_flags[@]}" "$bundle"
 else
-  ./scripts/sign-local.sh "$app"
+  ./scripts/sign-local.sh "$bundle"
 fi
-codesign --verify --strict "$app"
+codesign --verify --strict "$bundle"
+# A Brim running from dist/ keeps its own files: the old ones are unlinked, not written over.
+mkdir -p dist
+rm -rf "$app"
+/usr/bin/ditto "$bundle" "$app"
 echo "Built $app"
