@@ -9,6 +9,12 @@ private func session(_ player: MediaPlayer, title: String = "Track", rate: Doubl
     .init(available: true, title: title, source: player.source, sourceName: player.name, rate: rate, duration: 200, position: 10, identifier: title, canSeek: true, playerPath: player.id, processID: player.processID)
 }
 
+/// What a player reports, changed by a test as it goes.
+@MainActor private final class Reported {
+    var value: SystemMediaSnapshot
+    init(_ value: SystemMediaSnapshot) { self.value = value }
+}
+
 @MainActor private func settled(_ media: MediaService) async {
     for _ in 0..<100 {
         if !media.refreshing && !media.selectionLoading { break }
@@ -177,20 +183,20 @@ private actor TimerCommands {
 @Test @MainActor func trackEndFollowsPausesAndSeekingAndFiresOnce() async {
     let timer = MediaSleepTimer()
     let date = Date()
-    var sample = session(playerA)
+    let sample = Reported(session(playerA))
     var paused: [String] = []
-    timer.readTrack = { _ in sample }
+    timer.readTrack = { _ in sample.value }
     timer.pauseTrack = { paused.append($0.identifier ?? ""); return .submitted }
-    timer.startAtTrackEnd(player: playerA, snapshot: sample, at: date)
-    sample.position = 50; sample.rate = 0
+    timer.startAtTrackEnd(player: playerA, snapshot: sample.value, at: date)
+    sample.value.position = 50; sample.value.rate = 0
     await timer.check(at: date.addingTimeInterval(190))
     #expect(timer.schedule?.endOfTrack == true); #expect(paused.isEmpty)
-    sample.position = 198; sample.rate = 1
+    sample.value.position = 198; sample.value.rate = 1
     await timer.check(at: date.addingTimeInterval(200))
-    sample.position = 30 // Seeking backwards must not use the old deadline.
+    sample.value.position = 30 // Seeking backwards must not use the old deadline.
     await timer.check(at: date.addingTimeInterval(200.5))
     #expect(paused.isEmpty)
-    sample.position = 200
+    sample.value.position = 200
     await timer.check(at: date.addingTimeInterval(201))
     await timer.check(at: date.addingTimeInterval(202))
     #expect(paused == ["Track"]); #expect(timer.schedule == nil)
@@ -200,17 +206,17 @@ private actor TimerCommands {
 @Test @MainActor func trackEndCancelsManualSkipButPausesNaturalNextTrack() async {
     let timer = MediaSleepTimer()
     let date = Date()
-    var sample = session(playerA)
+    let sample = Reported(session(playerA))
     var paused = 0
-    timer.readTrack = { _ in sample }
+    timer.readTrack = { _ in sample.value }
     timer.pauseTrack = { _ in paused += 1; return .submitted }
-    timer.startAtTrackEnd(player: playerA, snapshot: sample, at: date)
-    sample = session(playerA, title: "Skipped")
+    timer.startAtTrackEnd(player: playerA, snapshot: sample.value, at: date)
+    sample.value = session(playerA, title: "Skipped")
     await timer.check(at: date.addingTimeInterval(1))
     #expect(timer.schedule == nil); #expect(paused == 0)
-    sample = session(playerA); sample.position = 199
-    timer.startAtTrackEnd(player: playerA, snapshot: sample, at: date)
-    sample = session(playerA, title: "Next"); sample.position = 0
+    sample.value = session(playerA); sample.value.position = 199
+    timer.startAtTrackEnd(player: playerA, snapshot: sample.value, at: date)
+    sample.value = session(playerA, title: "Next"); sample.value.position = 0
     await timer.check(at: date.addingTimeInterval(1.1))
     #expect(paused == 1); #expect(timer.schedule == nil)
     timer.cancel()

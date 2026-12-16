@@ -119,7 +119,8 @@ final class Preferences {
         defaults.register(defaults: Self.initial)
         func flag(_ key: String) -> Bool { defaults.bool(forKey: key) }
         func choice<T: RawRepresentable>(_ key: String, _ fallback: T) -> T where T.RawValue == String {
-            defaults.string(forKey: key).flatMap(T.init(rawValue:)) ?? fallback
+            if let raw = defaults.string(forKey: key), let value = T(rawValue: raw) { return value }
+            return fallback
         }
         toolShortcutsEnabled = flag("toolShortcutsEnabled")
         sectionShortcuts = flag("sectionShortcuts")

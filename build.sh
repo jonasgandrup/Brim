@@ -22,6 +22,9 @@ if [[ -f Resources/Brim.icns ]]; then cp Resources/Brim.icns "$app/Contents/Reso
 # Translations: one folder per language (English is the development language, Danish is translated).
 for lproj in Resources/*.lproj; do rm -rf "$app/Contents/Resources/$(basename "$lproj")"; cp -R "$lproj" "$app/Contents/Resources/"; done
 printf 'APPL????' > "$app/Contents/PkgInfo"
+# Finder and iCloud Drive (a project on the Desktop, say) leave extended attributes on files, which codesign refuses
+# as "detritus". Nothing in the bundle needs one.
+xattr -cr "$app" 2>/dev/null || true
 # Developer ID / Apple Development can be supplied explicitly for distribution.
 # Default local builds reuse one project-only certificate so the designated
 # requirement stays stable across source changes and clean builds.

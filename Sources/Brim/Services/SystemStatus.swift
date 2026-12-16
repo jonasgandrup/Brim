@@ -97,10 +97,10 @@ final class SystemStatus {
     private func address(_ selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal, element: AudioObjectPropertyElement = kAudioObjectPropertyElementMain) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: element)
     }
-    private func read<T>(_ device: AudioObjectID, _ address: AudioObjectPropertyAddress, as value: inout T) -> Bool {
+    private func read(_ device: AudioObjectID, _ address: AudioObjectPropertyAddress, as value: inout UInt32) -> Bool {
         var address = address
         guard AudioObjectHasProperty(device, &address) else { return false }
-        var size = UInt32(MemoryLayout<T>.size)
+        var size = UInt32(MemoryLayout<UInt32>.size)
         return AudioObjectGetPropertyData(device, &address, 0, nil, &size, &value) == noErr
     }
     /// Which device plays sound now. When it moves to another (AirPlay, headphones, a display), the island says so.
