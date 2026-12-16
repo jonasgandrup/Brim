@@ -34,7 +34,8 @@ private final class DiscoveryCompletion: @unchecked Sendable {
                 // The explicit main dispatch queue owns these borrowed Objective-C objects.
                 MainActor.assumeIsolated {
                     let values = clients?.compactMap { value -> MediaPlayer? in
-                        guard let client = value as? NSObject,
+                        // A private class: asking it for a key it no longer has would raise, not return nil.
+                        guard let client = value as? NSObject, ["bundleIdentifier", "processIdentifier"].allSatisfy({ client.responds(to: NSSelectorFromString($0)) }),
                               let source = client.value(forKey: "bundleIdentifier") as? String,
                               let process = client.value(forKey: "processIdentifier") as? NSNumber,
                               !source.isEmpty, process.int32Value > 0,

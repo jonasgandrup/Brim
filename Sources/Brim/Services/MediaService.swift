@@ -222,13 +222,18 @@ final class MediaService {
         let chosen = pinnedPlayer
         updateTask = Task { [weak self] in
             guard let self else { return }
+            // A read that's been called off (a click, another player chosen, Now Playing turned off) stops at each step,
+            // rather than reading on, and asking players directly, for an answer nobody will use.
+            func current() -> Bool { !Task.isCancelled && self.generation == currentGeneration && self.selectionRevision == selection }
             if ProcessInfo.processInfo.systemUptime - self.discoveryTime >= 5 { await self.refreshPlayers() }
+            guard current() else { return }
             let selected = chosen.flatMap { choice in self.players.first { $0.source == choice.source } ?? choice }
             var system = if let selected { await self.playerReader(selected) } else { await self.snapshotReader() }
+            guard current() else { return }
             if selected == nil, let main = system, main.changing != true {
                 system = await self.chooser.choose(main: main, players: self.players, isBrowser: self.isBrowser, read: self.playerReader)
             }
-            guard !Task.isCancelled, self.generation == currentGeneration, self.selectionRevision == selection else { return }
+            guard current() else { return }
             // A player just chosen shows what it has straight away, even nothing.
             let switching = self.selectionLoading
             self.selectionLoading = false
@@ -255,7 +260,7 @@ final class MediaService {
             }
             let known = self.artwork == nil ? nil : self.source.map { (source: $0, title: self.title) }
             let native = await PlayerAutomation.snapshot(runningPlayers: PlayerAutomation.runningPlayers(), coverAlreadyHeld: known)
-            guard !Task.isCancelled, self.generation == currentGeneration, self.selectionRevision == selection else { return }
+            guard current() else { return }
             self.refreshing = false
             guard let native else {
                 guard !self.bridgesGap() else { return }
@@ -295,6 +300,8 @@ final class MediaService {
         if coverChanged { artwork = covers.cover(source: nextSource, title: nextTitle, identifier: nextIdentifier); artworkTask?.cancel(); artworkKey = "" }
         // A player that had a cover for the last track will have one for this: an empty tile waits for it, not the app icon.
         coverOnItsWay = coverChanged ? artwork == nil && hadCover : false
+        // Nothing may announce the cover arriving: look once more, and a track that has none shows the app instead.
+        if coverOnItsWay { readAgain(after: 1) }
         systemTransport = true; title = nextTitle; artist = snapshot.artist ?? ""
         playing = (snapshot.rate ?? 0) > 0
         setSource(nextSource, name: [snapshot.sourceName, players.first(where: { $0.source == nextSource })?.name].compactMap { $0 }.first(where: { !$0.isEmpty }) ?? String(localized: "Media"), parent: snapshot.parentSource)
@@ -338,7 +345,7 @@ final class MediaService {
     }
     /// When a read first found nothing while a track was showing.
     @ObservationIgnored private var gapSince: TimeInterval?
-    @ObservationIgnored private var gapCheck: Task<Void, Never>?
+    @ObservationIgnored private var readAgainTask: Task<Void, Never>?
     /// How long a track a read can't find stays before it's let go.
     @ObservationIgnored var gapAllowance: TimeInterval = 1
     /// Between tracks, or while a stream catches up, a player can publish nothing for a moment. The track showing
@@ -350,18 +357,20 @@ final class MediaService {
         let since = gapSince ?? now
         guard now - since < gapAllowance else { return false }
         gapSince = since
-        if gapCheck == nil {
-            let wait = since + gapAllowance - now
-            gapCheck = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(wait))
-                guard !Task.isCancelled, let self else { return }
-                self.gapCheck = nil
-                self.chooser.checkShownAgain = true; self.changeWaiting = true; self.readWaitingChange()
-            }
-        }
+        readAgain(after: since + gapAllowance - now)
         return true
     }
-    private func gapClosed() { gapSince = nil; gapCheck?.cancel(); gapCheck = nil }
+    /// One more read shortly, for what a player publishes a moment late, or what no announcement will report.
+    private func readAgain(after wait: TimeInterval) {
+        guard readAgainTask == nil else { return }
+        readAgainTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled, let self else { return }
+            self.readAgainTask = nil
+            self.chooser.checkShownAgain = true; self.changeWaiting = true; self.readWaitingChange()
+        }
+    }
+    private func gapClosed() { gapSince = nil; readAgainTask?.cancel(); readAgainTask = nil }
     private func clearPlayback() {
         gapClosed()
         title = String(localized: "Nothing playing"); artist = ""; setSource(nil, name: String(localized: "Now Playing"))
@@ -414,11 +423,12 @@ final class MediaService {
                 self.message = nil
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled else { return }
-                self.refresh()
+                // Read even if a read is under way: that one may have started before the player acted.
+                self.changeWaiting = true; self.readWaitingChange()
                 if action == .play || action == .pause { await self.noticeIfIgnored(action, by: item, generation: currentGeneration) }
             } else {
                 self.message = result.stale ? String(localized: "The player changed. Try again on the current track.") : String(localized: "This player didn’t accept the command. Open it to control playback.")
-                if result.stale { self.refresh() }
+                if result.stale { self.changeWaiting = true; self.readWaitingChange() }
             }
         }
     }

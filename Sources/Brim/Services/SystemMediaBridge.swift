@@ -90,6 +90,8 @@ final class NowPlayingHelper: @unchecked Sendable {
     /// Brim is relying on the announcements, so a helper that quits or hangs is started again without being asked.
     private var keepAlive = false
     private var launchedAt: TimeInterval = 0
+    /// Counts helpers started, so output is matched to the one that wrote it.
+    private var launches = 0
     private var quickExits = 0
 
     var trusted: Bool { lock.withLock { trustedLocked } }
@@ -129,8 +131,18 @@ final class NowPlayingHelper: @unchecked Sendable {
             lastVerified = now; return true
         }
     }
+    /// One request as plain ASCII, everything else written as JSON escapes: the helper decodes whatever a pipe read
+    /// hands it, and a chunk could otherwise end inside a character (a title in Danish, say) and spoil the line.
+    static func requestLine(_ arguments: [String]) -> Data? {
+        guard let data = try? JSONSerialization.data(withJSONObject: arguments) else { return nil }
+        var line = ""
+        for unit in String(decoding: data, as: UTF8.self).utf16 {
+            if unit < 0x80, let scalar = Unicode.Scalar(unit) { line.unicodeScalars.append(scalar) } else { line += String(format: "\\u%04x", UInt32(unit)) }
+        }
+        return Data(line.utf8)
+    }
     func read(_ arguments: [String]) async -> String? {
-        guard let line = try? JSONSerialization.data(withJSONObject: arguments) else { return nil }
+        guard let line = Self.requestLine(arguments) else { return nil }
         return await withCheckedContinuation { continuation in
             let id: Int? = lock.withLock {
                 guard let input = launchIfNeededLocked() else { return nil }
@@ -156,7 +168,13 @@ final class NowPlayingHelper: @unchecked Sendable {
     private func launchIfNeededLocked() -> FileHandle? {
         if served >= recycleAfter, pending.isEmpty { _ = tearDownLocked() }
         if let process, process.isRunning, let input { return input }
-        _ = tearDownLocked()
+        // A helper that died before its end was handled leaves requests nothing will answer now.
+        let orphaned = tearDownLocked()
+        if !orphaned.isEmpty { DispatchQueue.global(qos: .utility).async { orphaned.forEach { $0.resume(returning: nil) } } }
+        // Only while Brim relies on it: a read finishing after Now Playing was turned off mustn't start one again.
+        guard keepAlive else { return nil }
+        launches += 1
+        let launch = launches
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         process.arguments = ["-l", "JavaScript", "-e", SystemMediaBridge.serveScript]
@@ -164,7 +182,7 @@ final class NowPlayingHelper: @unchecked Sendable {
         process.standardInput = stdin; process.standardOutput = stdout; process.standardError = FileHandle.nullDevice
         stdout.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let chunk = handle.availableData
-            if chunk.isEmpty { handle.readabilityHandler = nil } else { self?.receive(chunk) }
+            if chunk.isEmpty { handle.readabilityHandler = nil } else { self?.receive(chunk, from: launch) }
         }
         process.terminationHandler = { [weak self] ended in self?.ended(ended) }
         do { try process.run() } catch {
@@ -175,10 +193,12 @@ final class NowPlayingHelper: @unchecked Sendable {
         launchedAt = ProcessInfo.processInfo.systemUptime
         return input
     }
-    private func receive(_ chunk: Data) {
+    private func receive(_ chunk: Data, from launch: Int) {
         var replies: [(CheckedContinuation<String?, Never>, String)] = []
         var changed: (@Sendable () -> Void)?
         lock.withLock {
+            // Late output from a helper already replaced would answer the new one's requests.
+            guard launch == launches, process != nil else { return }
             buffer.append(chunk)
             while let newline = buffer.firstIndex(of: 0x0A) {
                 let line = String(decoding: buffer[buffer.startIndex..<newline], as: UTF8.self)

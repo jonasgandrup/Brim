@@ -50,6 +50,8 @@ struct MediaSleepSchedule: Sendable {
         guard let schedule else { return nil }
         let left = schedule.deadline.timeIntervalSinceNow
         guard schedule.endOfTrack else { return max(0.05, left + 0.02) }
+        // Paused, the end comes no closer: playing again is announced, and a slow look covers a player that isn't.
+        if track?.rate == 0 { return 15 }
         return left > 17 ? 15 : left > 2 ? left - 2 : 0.5
     }
     /// The helper saw playback change: a seek, a pause or the next track moves the end, so look now.

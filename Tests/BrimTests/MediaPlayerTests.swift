@@ -449,6 +449,13 @@ private actor PlaybackFeed {
     media.stop()
 }
 
+@Test func helperRequestsTravelAsPlainASCII() throws {
+    let arguments = ["read", "", "", "com.spotify.client\nBlåbærsyltetøj 🎵\nid"]
+    let line = try #require(NowPlayingHelper.requestLine(arguments))
+    #expect(line.allSatisfy { $0 < 0x80 })
+    #expect(try JSONSerialization.jsonObject(with: line) as? [String] == arguments)
+}
+
 @Test func aDistrustedHelperIsNoLongerAskedAnything() {
     let helper = NowPlayingHelper()
     #expect(helper.trusted)
