@@ -401,16 +401,26 @@ private actor PlaybackFeed {
     #expect(NowPlayingHelperLine(#"{"available":true}"#) == .reply(#"{"available":true}"#))
 }
 
-@Test @MainActor func aPlayerThatGoesBlankIsFirstPausedThenDropped() async {
-    let chooser = NowPlayingChooser()
-    let notBrowser: (String?) -> Bool = { _ in false }
-    let blank = SystemMediaSnapshot(available: true, source: playerA.source)
-    let playing = await chooser.choose(main: session(playerA), players: [playerA], isBrowser: notBrowser) { _ in nil }
-    #expect(playing.source == playerA.source && playing.isPlaying)
-    let paused = await chooser.choose(main: blank, players: [playerA], isBrowser: notBrowser) { _ in nil }
-    #expect(paused.source == playerA.source && !paused.isPlaying)
-    let gone = await chooser.choose(main: blank, players: [playerA], isBrowser: notBrowser) { _ in nil }
-    #expect(!gone.hasMedia); #expect(chooser.shown == nil)
+@Test @MainActor func aPlayerThatPublishesNothingBetweenTracksKeepsTheIsland() async {
+    let feed = PlaybackFeed(main: session(playerA, title: "One"), rates: [:])
+    let media = following(feed)
+    media.gapAllowance = 0.2
+    media.refresh(); await settled(media)
+    #expect(media.title == "One" && media.playing)
+    // Between tracks the player names nothing for a moment: the track stays as it was, rather than folding away.
+    await feed.set(main: .init(available: true, source: playerA.source))
+    media.playbackChanged(); await settled(media)
+    #expect(media.source == playerA.source && media.title == "One" && media.playing)
+    await feed.set(main: session(playerA, title: "Two"))
+    media.playbackChanged(); await settled(media)
+    #expect(media.title == "Two" && media.playing)
+    // Still nothing when it's read again a moment later, unasked: it's gone.
+    await feed.set(main: .init(available: true))
+    media.playbackChanged(); await settled(media)
+    #expect(media.title == "Two")
+    for _ in 0..<100 where media.source != nil { try? await Task.sleep(for: .milliseconds(10)) }
+    #expect(media.source == nil && !media.playing)
+    media.stop()
 }
 
 @Test @MainActor func aShownPlayerGetsOneRetryBeforeItIsDropped() async {

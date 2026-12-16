@@ -229,6 +229,8 @@ final class MediaService {
                 system = await self.chooser.choose(main: main, players: self.players, isBrowser: self.isBrowser, read: self.playerReader)
             }
             guard !Task.isCancelled, self.generation == currentGeneration, self.selectionRevision == selection else { return }
+            // A player just chosen shows what it has straight away, even nothing.
+            let switching = self.selectionLoading
             self.selectionLoading = false
             self.systemAvailable = system?.available == true
             if system?.changing == true { self.refreshing = false; return }
@@ -239,13 +241,16 @@ final class MediaService {
                 return
             }
             if let chosen {
-                self.clearPlayback(); self.refreshing = false
-                self.message = String(localized: "\(chosen.name) isn’t publishing a media session. Choose Automatic or another player.")
+                if switching || !self.bridgesGap() {
+                    self.clearPlayback()
+                    self.message = String(localized: "\(chosen.name) isn’t publishing a media session. Choose Automatic or another player.")
+                }
+                self.refreshing = false
                 return
             }
             guard self.playerAccess else {
-                self.clearPlayback(); self.refreshing = false
-                self.message = self.systemAvailable ? nil : String(localized: "Now Playing isn’t available.")
+                if !self.bridgesGap() { self.clearPlayback(); self.message = self.systemAvailable ? nil : String(localized: "Now Playing isn’t available.") }
+                self.refreshing = false
                 return
             }
             let known = self.artwork == nil ? nil : self.source.map { (source: $0, title: self.title) }
@@ -253,10 +258,12 @@ final class MediaService {
             guard !Task.isCancelled, self.generation == currentGeneration, self.selectionRevision == selection else { return }
             self.refreshing = false
             guard let native else {
+                guard !self.bridgesGap() else { return }
                 self.clearPlayback()
                 self.message = self.systemAvailable ? String(localized: "No media session is available.") : String(localized: "Player access unavailable. Check Automation access in System Settings.")
                 return
             }
+            self.gapClosed()
             self.systemTransport = false; self.identifier = ""; self.playerPath = ""; self.timeline = nil; self.seekSupported = false; self.cancelScrub()
             let sameTrack = native.title == self.title && native.source == self.source
             self.title = native.title; self.artist = native.artist; self.playing = native.playing
@@ -272,6 +279,7 @@ final class MediaService {
 
     func apply(_ snapshot: SystemMediaSnapshot) {
         guard snapshot.hasMedia else { clearPlayback(); return }
+        gapClosed()
         let nextSource = snapshot.source ?? "system.nowplaying"
         let nextTitle = snapshot.title ?? String(localized: "Untitled media")
         let nextIdentifier = snapshot.identifier ?? ""
@@ -328,7 +336,34 @@ final class MediaService {
             if let data = result?.artwork, let image = MediaCover.image(data) { self.artwork = image; self.rememberCover(image) }
         }
     }
+    /// When a read first found nothing while a track was showing.
+    @ObservationIgnored private var gapSince: TimeInterval?
+    @ObservationIgnored private var gapCheck: Task<Void, Never>?
+    /// How long a track a read can't find stays before it's let go.
+    @ObservationIgnored var gapAllowance: TimeInterval = 1
+    /// Between tracks, or while a stream catches up, a player can publish nothing for a moment. The track showing
+    /// stays as it is and is read again shortly; only a read that still finds nothing then lets it go. Like the iPhone,
+    /// a track change never folds the island away and back. A pause isn't a gap: the player still names its track.
+    private func bridgesGap() -> Bool {
+        guard source != nil else { return false }
+        let now = ProcessInfo.processInfo.systemUptime
+        let since = gapSince ?? now
+        guard now - since < gapAllowance else { return false }
+        gapSince = since
+        if gapCheck == nil {
+            let wait = since + gapAllowance - now
+            gapCheck = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(wait))
+                guard !Task.isCancelled, let self else { return }
+                self.gapCheck = nil
+                self.chooser.checkShownAgain = true; self.changeWaiting = true; self.readWaitingChange()
+            }
+        }
+        return true
+    }
+    private func gapClosed() { gapSince = nil; gapCheck?.cancel(); gapCheck = nil }
     private func clearPlayback() {
+        gapClosed()
         title = String(localized: "Nothing playing"); artist = ""; setSource(nil, name: String(localized: "Now Playing"))
         seekTask?.cancel(); cancelScrub(); seekSupported = false; identifier = ""; playerPath = ""
         artwork = nil; coverOnItsWay = false; timeline = nil; playing = false; systemTransport = false; artworkKey = ""

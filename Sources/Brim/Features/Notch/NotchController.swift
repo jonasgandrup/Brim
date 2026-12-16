@@ -508,9 +508,10 @@ final class NotchController {
         mediaExitTask?.cancel()
         guard preferences?.mediaEnabled == true, media?.source != nil, !mediaStepsAside else { mediaVisible = false; return }
         if media?.playing == true { mediaVisible = true; return }
-        // A short pause grace prevents track changes from flashing the physical cutout.
+        // Pausing settles the bars into dots and the island folds away a few seconds later, so a track change or a
+        // stream catching up, which stop for a moment, never fold it away and back.
         mediaExitTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(1))
+            try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled else { return }
             self?.mediaVisible = false; self?.updateInteraction(scheduleHover: false)
         }

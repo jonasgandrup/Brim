@@ -71,10 +71,8 @@ enum BrowserApps {
                 }
             } else { shown = nil }
         } else if main.hasMedia { shown = main }
-        else if var current = shown, current.isPlaying {
-            // The player has nothing to show any more, or for a moment between tracks: first treated as a pause, then gone.
-            current.rate = 0; shown = current
-        } else { shown = nil }
+        // Nothing to show, for good or for a moment between tracks: MediaService holds the track through a short gap.
+        else { shown = nil }
         // Music that was already going under a video, or before Brim started.
         if lookElsewhere, shown.map({ !candidate($0).listening }) ?? true, !mainCandidate.listening {
             for player in players where player.source != main.source && player.source != shown?.source && !isBrowser(player.source) {
