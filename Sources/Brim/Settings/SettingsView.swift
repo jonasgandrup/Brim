@@ -28,31 +28,18 @@ struct SettingsView: View {
             .id(model.page.id + "/" + (model.islandSection?.id ?? ""))
         }
         .frame(minWidth: 820, minHeight: 560)
-        .onChange(of: preferences.notchEnabled) { model.apply() }
-        .onChange(of: preferences.switcherEnabled) { model.apply() }
-        .onChange(of: preferences.scaleEnabled) { model.apply() }
-        .onChange(of: preferences.lidEffectEnabled) { model.apply() }
-        .onChange(of: preferences.showOnExternal) { model.apply() }
-        .onChange(of: preferences.followActiveDisplay) { model.apply() }
-        .onChange(of: preferences.toolShortcutsEnabled) { model.apply() }
-        .onChange(of: preferences.toolShortcutModifiers) { model.apply() }
-        .onChange(of: preferences.sectionShortcuts) { model.apply() }
-        .onChange(of: preferences.mediaEnabled) { model.apply() }
-        .onChange(of: preferences.playerAccess) { model.apply() }
-        .onChange(of: preferences.screenshotShelf) { model.apply() }
-        .onChange(of: preferences.keepShelf) { model.apply() }
-        .onChange(of: preferences.calendarPreview) { model.apply() }
-        .onChange(of: preferences.liveTransfers) { model.apply() }
-        .onChange(of: preferences.bluetoothBatteries) { model.apply() }
-        .onChange(of: preferences.menuBarStatus) { model.apply() }
-        .onChange(of: preferences.lidFoldStyle) { model.apply() }
-        .onChange(of: preferences.systemChanges) { model.apply() }
-        .onChange(of: preferences.smallNotices) { model.apply() }
-        .onChange(of: preferences.openWhenIdle) { model.apply() }
-        .onChange(of: preferences.showFiles) { model.apply() }
-        .onChange(of: preferences.showClipboard) { model.apply() }
-        .onChange(of: preferences.showClock) { model.apply() }
+        .onChange(of: applied) { model.apply() }
         .onChange(of: preferences.shortcut) { model.switcher.stop(); model.apply() }
+    }
+    /// The settings the running app is set up from. Watched as one value: a level that flips several switches at once
+    /// applies them once, and the compiler checks one call instead of a chain of two dozen.
+    private var applied: [AnyHashable] {
+        [preferences.notchEnabled, preferences.switcherEnabled, preferences.scaleEnabled, preferences.lidEffectEnabled,
+         preferences.showOnExternal, preferences.followActiveDisplay, preferences.toolShortcutsEnabled,
+         preferences.toolShortcutModifiers, preferences.sectionShortcuts, preferences.mediaEnabled, preferences.playerAccess,
+         preferences.screenshotShelf, preferences.keepShelf, preferences.calendarPreview, preferences.liveTransfers,
+         preferences.bluetoothBatteries, preferences.menuBarStatus, preferences.lidFoldStyle, preferences.systemChanges,
+         preferences.smallNotices, preferences.openWhenIdle, preferences.showFiles, preferences.showClipboard, preferences.showClock]
     }
 
     // MARK: Sidebar

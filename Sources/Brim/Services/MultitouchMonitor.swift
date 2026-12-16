@@ -26,8 +26,9 @@ enum SystemGestureFingers {
 /// A desktop gesture stays latched as fingers lift one by one. Only a full release on the device
 /// that started it ends it; another trackpad can't clear the hold.
 struct GestureContactLatch {
-    var fingers = 3
+    var fingers: Int
     private var engagedDevices: Set<UInt> = []
+    init(fingers: Int = 3) { self.fingers = fingers }
     var active: Bool { !engagedDevices.isEmpty }
     mutating func receive(device: UInt, count: Int32) {
         guard (0...20).contains(count) else { return }
