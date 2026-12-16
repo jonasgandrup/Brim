@@ -391,7 +391,10 @@ private actor PlaybackFeed {
     media.apply(session(playerA, title: "Next track"))
     #expect(media.coverOnItsWay)
     // No cover by the read made for it: this player has none for this track, so the app icon is right.
-    try? await Task.sleep(for: .milliseconds(400)); await settled(media)
+    for _ in 0..<200 {
+        if !media.coverOnItsWay { break }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
     #expect(!media.coverOnItsWay)
     // A player that never had a cover shows its icon straight away.
     media.apply(session(playerB)); #expect(!media.coverOnItsWay)
