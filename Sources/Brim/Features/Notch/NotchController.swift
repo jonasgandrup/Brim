@@ -245,7 +245,6 @@ final class NotchController {
     }
     func openCompactActivity(_ tab: IslandTab) {
         guard !presentationMode, !recentlyForceClicked else { return }
-        feedbackTask?.cancel(); feedback = nil
         selectedTab = tab; openFromMenu()
     }
 
@@ -315,7 +314,7 @@ final class NotchController {
     func start(preferences: Preferences, status: SystemStatus, media: MediaService, onOpenSettings: @escaping () -> Void = {}) {
         self.preferences = preferences; self.status = status; self.media = media; self.onOpenSettings = onOpenSettings
         status.onPowerSample = { [weak self] sample in self?.receivePower(sample) }
-        receivePower(PowerSample(percent: status.battery, externalPower: status.charging))
+        receivePower(PowerSample(percent: status.battery, externalPower: status.externalPower))
         configureCallbacks()
         if observers.isEmpty { installObservers() }
         let screenPreferences = [preferences.showOnExternal, preferences.followActiveDisplay]
@@ -483,6 +482,7 @@ final class NotchController {
             _ = clock.stopwatch.running
             _ = clock.ringing
             _ = hud
+            _ = feedback
             _ = preferences?.chargingFeedback
             _ = preferences?.chargeTarget
             _ = preferences?.lowBatteryAlert
@@ -493,7 +493,7 @@ final class NotchController {
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self, self.observingActivity, self.observationGeneration == generation else { return }
-                if let status = self.status { self.receivePower(PowerSample(percent: status.battery, externalPower: status.charging)) }
+                if let status = self.status { self.receivePower(PowerSample(percent: status.battery, externalPower: status.externalPower)) }
                 self.syncMediaVisibility()
                 self.dismissal.update(self.activityKinds)
                 // An activity appearing under a still pointer isn't the pointer coming to rest on it.
@@ -521,8 +521,9 @@ final class NotchController {
         // stream catching up, which stop for a moment, never fold it away and back.
         mediaExitTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled else { return }
-            self?.mediaVisible = false; self?.updateInteraction(scheduleHover: false)
+            guard !Task.isCancelled, let self else { return }
+            // Nothing left showing ends a swipe-away, as it would for anything else that stops.
+            self.mediaVisible = false; self.dismissal.update(self.activityKinds); self.updateInteraction(scheduleHover: false)
         }
     }
     /// With nothing showing, the bare camera housing can still be hovered or clicked to open the island.
@@ -586,7 +587,9 @@ final class NotchController {
         let ignores = presentation == .hidden || !inside
         if panel.ignoresMouseEvents != ignores { panel.ignoresMouseEvents = ignores }
         if scheduleHover && (inside != pointerInside || (inside && !expanded)) { hover(inside, at: point) }
-        else if pointerInside != inside { pointerInside = inside }
+        // A pointer found gone here has still left: the island closes as it would for the mouse event that's queued,
+        // which will then find nothing changed.
+        else if pointerInside != inside { if inside { pointerInside = true } else { hover(false) } }
         watchPointer(pointerInside || expanded || wingsAside)
         sensor?.place(sensorFrame, below: panel)
         // Only an island on screen has anything to tuck away when the desktop slides.
@@ -661,7 +664,10 @@ final class NotchController {
     func rebuild() {
         idleHideTask?.cancel(); idleHideTask = nil
         panel?.orderOut(nil); panel = nil; expanded = false; pointerInside = false
-        guard let preferences, let status, let media, preferences.notchEnabled, let screen = targetScreen() else { return }
+        guard let preferences, let status, let media, preferences.notchEnabled, let screen = targetScreen() else {
+            // No display to show on: nothing should go on hit-testing or listening for the one that went away.
+            displayFrame = nil; updateInteraction(scheduleHover: false); return
+        }
         displayFrame = screen.frame
         let hasNotch = screen.safeAreaInsets.top > 0
         let cutout: CGFloat

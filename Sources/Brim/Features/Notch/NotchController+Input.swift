@@ -12,8 +12,8 @@ extension NotchController {
         switch event.type {
         case .leftMouseDown:
             // Read before a drag can start writing to it. Watching for files begins only once the mouse moves:
-            // a plain click costs nothing more.
-            dragStartChangeCount = NSPasteboard(name: .drag).changeCount
+            // a plain click costs nothing more, and with Files off, nothing at all.
+            if shows(.files) { dragStartChangeCount = NSPasteboard(name: .drag).changeCount }
             // With nothing on screen the panel lets clicks through, so a click on the bare notch is noticed here.
             if presentation == .hidden, containsPointer(NSEvent.mouseLocation) { openInContext() }
         // Only a shelf can take a file: with Files off, a drag in another app costs nothing.
@@ -141,7 +141,9 @@ extension NotchController {
     func openTransfersFromMenu() { selectedTab = .transfers; openFromMenu() }
     func openClipboardFromMenu() { selectedTab = .clipboard; openFromMenu() }
     func openShelfFromMenu() { shelfSelected = true; openFromMenu() }
-    func openFromMenu() { setExpanded(true); collapseAfterDelay(seconds: 5) }
+    /// What you asked for comes first: a notice showing in the open island steps aside, rather than covering the
+    /// section and then closing the island when its time is up.
+    func openFromMenu() { feedbackTask?.cancel(); clearFeedback(); setExpanded(true); collapseAfterDelay(seconds: 5) }
     func openSettings() { setExpanded(false); onOpenSettings() }
     func connectTransfers() { preferences?.liveTransfers = true; transfers.start() }
     func connectMedia() {

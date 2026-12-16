@@ -51,7 +51,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private func observeStatus() {
         withObservationTracking {
             _ = model.preferences.menuBarStatus
-            _ = model.status.battery; _ = model.status.charging
+            _ = model.status.battery; _ = model.status.details
             _ = model.notch.countdown.state
             _ = model.notch.clock.stopwatch; _ = model.notch.clock.ringing
             _ = model.notch.manualPresentation
@@ -83,7 +83,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         switch model.preferences.menuBarStatus {
         case .battery:
             guard let level = model.status.battery else { return nil }
-            return ("\(level)%", model.status.charging)
+            // The bolt means charging, as in the island, not just plugged in.
+            return ("\(level)%", model.status.details.charging)
         case .activity:
             let countdown = model.notch.countdown
             if countdown.active { return (countdown.state.phase == .finished ? String(localized: "Done") : countdown.label, false) }
@@ -147,6 +148,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.removeAllItems()
         let notch = model.notch
         let ready = model.preferences.notchEnabled && !notch.presentationMode
+        // A ringing alarm can always be stopped from here, even while the island is hidden.
+        if notch.clock.ringing {
+            add(String(localized: "Stop Alarm"), action: #selector(stopAlarm), symbol: "alarm")
+            menu.addItem(.separator())
+        }
         // Without this, a missing approval looks like the switcher simply showing apps: macOS's own ⌘Tab carries on.
         if model.preferences.switcherEnabled && !AXIsProcessTrusted() {
             add(String(localized: "Window Switcher Needs Permission…"), action: #selector(openPermissions), symbol: "exclamationmark.triangle")
@@ -186,6 +192,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         model.notch.setPresentationMode(!model.notch.manualPresentation)
         rebuildMenu()
     }
+    @objc private func stopAlarm() { model.notch.clock.stopAlarm() }
     @objc private func openNowPlaying() { model.notch.openTool(.nowPlaying) }
     @objc private func openTimer() { model.notch.openTimerFromMenu() }
     @objc private func openPermissions() { model.permissions.refresh(); model.openSettings(page: .permissions) }

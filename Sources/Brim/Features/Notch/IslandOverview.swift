@@ -50,7 +50,8 @@ struct IslandOverview: View {
                                 .foregroundStyle(BatteryTint.color(level: level, charging: status.details.charging, lowPower: status.details.lowPowerMode))
                             BatteryGlyph(level: level, charging: status.details.charging, lowPower: status.details.lowPowerMode, height: 13)
                         }.padding(.top, 8)
-                        .accessibilityElement(children: .ignore).accessibilityLabel("Battery \(level) percent")
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(status.details.charging ? Text("Battery \(level) percent, charging") : Text("Battery \(level) percent"))
                     }
                 }
                 if let event = calendar.next {

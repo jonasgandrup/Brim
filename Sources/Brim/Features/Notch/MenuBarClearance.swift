@@ -41,15 +41,19 @@ enum MenuBarClearance {
     }
     private static func menuFrames(of pid: pid_t) -> [CGRect] {
         let application = AXUIElementCreateApplication(pid)
-        // Asked on the main thread as the pointer arrives, so a stuck app can't hold the pointer up for long.
+        // Asked on the main thread as the pointer arrives, so a stuck app can't hold the pointer up for long. The
+        // timeout belongs to each element, not to what it hands back, so every one gets it.
         AXUIElementSetMessagingTimeout(application, 0.05)
         var bar: CFTypeRef?
         guard AXUIElementCopyAttributeValue(application, kAXMenuBarAttribute as CFString, &bar) == .success, let bar,
               CFGetTypeID(bar) == AXUIElementGetTypeID() else { return [] }
+        let menuBar = unsafeDowncast(bar, to: AXUIElement.self)
+        AXUIElementSetMessagingTimeout(menuBar, 0.05)
         var children: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(unsafeDowncast(bar, to: AXUIElement.self), kAXChildrenAttribute as CFString, &children) == .success,
+        guard AXUIElementCopyAttributeValue(menuBar, kAXChildrenAttribute as CFString, &children) == .success,
               let items = children as? [AXUIElement] else { return [] }
         return items.compactMap { item in
+            AXUIElementSetMessagingTimeout(item, 0.05)
             var position: CFTypeRef?, size: CFTypeRef?
             guard AXUIElementCopyAttributeValue(item, kAXPositionAttribute as CFString, &position) == .success, let position,
                   AXUIElementCopyAttributeValue(item, kAXSizeAttribute as CFString, &size) == .success, let size,

@@ -65,6 +65,8 @@ struct IslandView: View {
             .overlay(alignment: .topLeading) { morphingArtwork }
         .background { IslandGlass(shape: surface) }
         .clipShape(surface)
+        // The island's own shape takes clicks; set before the timer bubble, which sits outside it and has its own.
+        .contentShape(surface)
         .background(alignment: .topTrailing) {
             // Behind the island, so what shows is the droplet pulling away and never anything over the activity.
             ActivitySplit(progress: controller.showsActivityBubble ? 1 : 0, side: layout.compactSize.height, gap: IslandLayout.bubbleGap)
@@ -82,7 +84,6 @@ struct IslandView: View {
         }
         .opacity(layout.hasHardwareNotch ? 1 : controller.surfaceReveal)
         .foregroundStyle(.white).preferredColorScheme(.dark)
-        .contentShape(surface)
         .opacity(!layout.hasHardwareNotch && controller.presentation == .hidden ? 0 : 1)
         .animation(reduceMotion || controller.surfaceAnimationsSuppressed ? nil : surfaceAnimation, value: controller.presentation)
         .animation(reduceMotion ? nil : .smooth(duration: 0.28, extraBounce: 0.04), value: controller.showsNotice)
@@ -106,13 +107,13 @@ struct IslandView: View {
     private var header: some View {
         HStack(spacing: 0) {
             Button {
-                if dualActivities { controller.clickCompactActivity(.music) }
-                else if controller.expanded { controller.setExpanded(false) }
+                if controller.expanded { controller.setExpanded(false) }
+                else if dualActivities { controller.clickCompactActivity(.music) }
                 else { controller.clickCompactActivity(controller.compactLeadingTab) }
             } label: {
                 leadingActivity.frame(width: 38, height: layout.headerHeight).contentShape(Rectangle())
             }.buttonStyle(.plain)
-                .accessibilityLabel(!controller.expanded && controller.clickOpensApp(dualActivities ? .music : controller.compactLeadingTab) ? "Open \(media.sourceName)" : dualActivities ? "Open Now Playing" : controller.expanded ? "Collapse island" : controller.compactLeadingTab == .timer ? "Open Clock" : "Open island")
+                .accessibilityLabel(controller.expanded ? "Collapse island" : controller.clickOpensApp(dualActivities ? .music : controller.compactLeadingTab) ? "Open \(media.sourceName)" : dualActivities ? "Open Now Playing" : controller.compactLeadingTab == .timer ? "Open Clock" : "Open island")
             Spacer(minLength: 0)
             if layout.hasHardwareNotch {
                 // Keep all controls outside the actual, physically occluded camera region.
@@ -190,7 +191,7 @@ struct IslandView: View {
             TransferRing(fraction: controller.activities.combinedProgress)
         } else if controller.clipboardHasPins && headerTab == .clipboard {
             CountBadge(count: controller.clipboard.pins.count)
-        } else if controller.shelfHasFiles {
+        } else if controller.shelfHasFiles && headerTab == .files {
             CountBadge(count: controller.shelf.files.count)
         } else if controller.fileDragActive {
             Image(systemName: "plus.circle.fill").font(.system(size: 15)).foregroundStyle(.white, .white.opacity(0.2))
@@ -203,6 +204,8 @@ struct IslandView: View {
         }
     }
     private func toggle() {
+        // The release of a Force Click that just opened the island isn't a second click.
+        guard !controller.recentlyForceClicked else { return }
         if controller.expanded { controller.setExpanded(false) } else { controller.clickCompactActivity(controller.compactLeadingTab) }
     }
     @ViewBuilder private var morphingArtwork: some View {
@@ -731,6 +734,8 @@ private struct CountdownRing: View {
             }
             Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(tint)
         }
-        .accessibilityElement(children: .ignore).accessibilityLabel("Timer, \(timer.label) left")
+        .accessibilityElement(children: .ignore).accessibilityLabel("Timer")
+        // Counted by the system as it's read, rather than the time left when the bubble appeared.
+        .accessibilityValue(timer.state.end.map { end in Text(timerInterval: Date()...max(Date(), end), countsDown: true) } ?? Text(verbatim: timer.label))
     }
 }

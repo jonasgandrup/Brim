@@ -85,7 +85,6 @@ final class NowPlayingHelper: @unchecked Sendable {
     private var lastVerified: TimeInterval = -.infinity
     /// Bounds memory growth inside the scripting runtime.
     private let recycleAfter = 600
-    private var listening = false
     private var changeHandler: (@Sendable () -> Void)?
     /// Brim is relying on the announcements, so a helper that quits or hangs is started again without being asked.
     private var keepAlive = false
@@ -97,8 +96,6 @@ final class NowPlayingHelper: @unchecked Sendable {
     var trusted: Bool { lock.withLock { trustedLocked } }
     /// Already up and trusted with a request.
     var isRunning: Bool { lock.withLock { trustedLocked && process?.isRunning == true } }
-    /// True while a running helper announces changes, so asking every few seconds isn't needed.
-    var announcesChanges: Bool { lock.withLock { listening } }
     /// Called, off the main thread, when the helper sees playback change in any player.
     var onChange: (@Sendable () -> Void)? {
         get { lock.withLock { changeHandler } }
@@ -205,7 +202,7 @@ final class NowPlayingHelper: @unchecked Sendable {
                 buffer.removeSubrange(buffer.startIndex...newline)
                 switch NowPlayingHelperLine(line) {
                 // A new helper missed whatever happened before it started, so it counts as a change too.
-                case .listening: listening = true; changed = changeHandler
+                case .listening: changed = changeHandler
                 case .changed: changed = changeHandler
                 case .ignored: break
                 case .reply(let text):
@@ -231,7 +228,7 @@ final class NowPlayingHelper: @unchecked Sendable {
         pending.removeAll()
         try? input?.close()
         if let process, process.isRunning { process.terminate() }
-        process = nil; input = nil; buffer.removeAll(); listening = false
+        process = nil; input = nil; buffer.removeAll()
         return waiting
     }
     func stop() { let failed = lock.withLock { keepAlive = false; return tearDownLocked() }; failed.forEach { $0.resume(returning: nil) } }
@@ -246,11 +243,6 @@ enum SystemMediaBridge {
     }
     function pathData(path) {
         try { return ObjC.unwrap(path.data.base64EncodedStringWithOptions(0)); } catch (_) { return ''; }
-    }
-    function itemMatches(info, title, identifier) {
-        const key = 'kMRMediaRemoteNowPlayingInfo';
-        return String(scalar(info,key+'Title') || '') === title &&
-            String(scalar(info,key+'UniqueIdentifier') || scalar(info,key+'ContentItemIdentifier') || '') === identifier;
     }
     function targetedController(path) {
         const request = $.NSClassFromString('MRNowPlayingRequest').alloc.initWithPlayerPath(path);
@@ -346,7 +338,7 @@ enum SystemMediaBridge {
     static let serveScript = bootstrap + "ObjC.import('AppKit');" + playerFunctions + readFunction + commandFunction + seekFunction + #"""
     function run() {
         const input=$.NSFileHandle.fileHandleWithStandardInput, output=$.NSFileHandle.fileHandleWithStandardOutput;
-        let buffer='', done=false, changedAt=0, announcedAt=0;
+        let buffer='', done=false, changedAt=0, lastAt=0, announcedAt=0;
         function write(text) { output.writeData($(String(text).replace(/\n/g,' ')+'\n').dataUsingEncoding($.NSUTF8StringEncoding)); }
         function answer(data) {
             if (!data || Number(data.length)===0) { done=true; return; }
@@ -366,8 +358,8 @@ enum SystemMediaBridge {
             if (name==='NSFileHandleReadCompletionNotification') {
                 answer(note.userInfo.objectForKey('NSFileHandleNotificationDataItem'));
                 if (!done) input.readInBackgroundAndNotify;
-            } else if (!changedAt && /NowPlaying|IsPlaying|PlaybackState|ActivePlayer/.test(name)) {
-                changedAt=Date.now();
+            } else if (/NowPlaying|IsPlaying|PlaybackState|ActivePlayer/.test(name)) {
+                lastAt=Date.now(); if (!changedAt) changedAt=lastAt;
             }
         }}}});
         $.NSNotificationCenter.defaultCenter.addObserverSelectorNameObject($.BrimNowPlayingHelper.alloc.init,'received:',$(),$());
@@ -379,13 +371,15 @@ enum SystemMediaBridge {
             }
         } catch(_) {}
         input.readInBackgroundAndNotify;
-        // A change arrives as a burst of notifications: say so once it settles, and at most every 0.3 seconds.
+        // A change arrives as a burst of notifications: say so once it has been quiet for 0.15 seconds, so a track
+        // change is read when it's done rather than halfway; a burst that goes on is still reported every 0.6
+        // seconds, and never more than every 0.3.
         while (!done) {
             const now=Date.now();
-            const wait=changedAt ? Math.max(10, changedAt+150-now, announcedAt+300-now) : 3600000;
+            const wait=changedAt ? Math.max(10, Math.min(lastAt+150, changedAt+600)-now, announcedAt+300-now) : 3600000;
             $.NSRunLoop.currentRunLoop.runModeBeforeDate($.NSDefaultRunLoopMode,$.NSDate.dateWithTimeIntervalSinceNow(wait/1000));
             const later=Date.now();
-            if (changedAt && later-changedAt>=150 && later-announcedAt>=300) { write('changed'); changedAt=0; announcedAt=later; }
+            if (changedAt && (later-lastAt>=150 || later-changedAt>=600) && later-announcedAt>=300) { write('changed'); changedAt=0; announcedAt=later; }
         }
         return '';
     }

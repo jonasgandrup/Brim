@@ -19,18 +19,19 @@ enum PlayerAutomation {
         let source = request.item.source
         guard ["com.apple.Music", "com.spotify.client"].contains(source) else { return .unsupported }
         // This adapter is used only when its own snapshot supplied the card.
-        // Arguments keep media titles out of AppleScript source interpolation.
+        // Arguments keep media titles out of AppleScript source interpolation. The title comes second: osascript would
+        // read one that starts with "-" as an option of its own.
         let script = """
         on run argv
             if application id "\(source)" is not running then return "unavailable"
             tell application id "\(source)"
-                if name of current track is not (item 1 of argv) then return "item-changed"
+                if name of current track is not (item 2 of argv) then return "item-changed"
                 \(request.action.appleScript)
             end tell
             return "submitted"
         end run
         """
-        let (result, success) = await MediaScriptRunner.run(script, arguments: [request.item.title], timeout: 15)
+        let (result, success) = await MediaScriptRunner.run(script, arguments: [source, request.item.title], timeout: 15)
         return success ? MediaCommandResult(rawValue: result) ?? .failed : .failed
     }
     /// Which of the two scriptable players are open. Asked only right before talking to them: each running app's

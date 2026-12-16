@@ -75,8 +75,9 @@ enum ShortcutModifiers: String, CaseIterable, Identifiable {
         for tool in tools {
             if registered[tool] != nil { continue }
             var reference: EventHotKeyRef?
+            // Exclusive, so a shortcut another app holds is reported as taken instead of both apps acting on it.
             let status = RegisterEventHotKey(tool.keyCode, modifiers.carbon,
-                EventHotKeyID(signature: Self.signature, id: tool.rawValue), GetApplicationEventTarget(), 0, &reference)
+                EventHotKeyID(signature: Self.signature, id: tool.rawValue), GetApplicationEventTarget(), OptionBits(kEventHotKeyExclusive), &reference)
             if status == noErr, let reference { registered[tool] = reference }
             else { unavailable.append(tool.title) }
         }

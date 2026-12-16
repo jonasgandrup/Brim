@@ -123,7 +123,13 @@ final class BrimAppModel {
         permissions.refresh()
         if preferences.notchEnabled {
             status.start(); notch.start(preferences: preferences, status: status, media: media, onOpenSettings: { [weak self] in self?.openSettings(page: .notch) })
-        } else { notch.stop(); if preferences.menuBarStatus == .battery { status.start() } else { status.stop() } }
+        } else {
+            // The timer and alarm live in the island; with it off they would run on where nobody can see or stop them.
+            notch.stop()
+            if notch.countdown.active { notch.countdown.cancel() }
+            if notch.clock.alarmDate != nil || notch.clock.ringing { notch.clock.cancelAlarm() }
+            if preferences.menuBarStatus == .battery { status.start() } else { status.stop() }
+        }
         media.playerAccess = preferences.playerAccess
         if preferences.notchEnabled && preferences.mediaEnabled { media.start() } else { media.stop() }
         toolShortcuts.configure(enabled: preferences.notchEnabled && preferences.toolShortcutsEnabled, sections: preferences.sectionShortcuts, modifiers: preferences.toolShortcutModifiers) { [weak self] tool in

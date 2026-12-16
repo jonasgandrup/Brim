@@ -26,8 +26,9 @@ struct AudioOutput: Identifiable, Equatable, Sendable {
 
 @MainActor @Observable
 final class SystemStatus {
-    var battery: Int?
-    var charging = false
+    private(set) var battery: Int?
+    /// On a charger, which isn't the same as charging: macOS can hold the charge (Optimized Charging, a limit, full).
+    private(set) var externalPower = false
     private(set) var details = BatteryDetails()
     /// Every device that can play sound, to name the one sound moves to.
     private(set) var outputs: [AudioOutput] = []
@@ -89,7 +90,7 @@ final class SystemStatus {
         }
         // Assign once so observers never see a momentary "no battery".
         if battery != level { battery = level }
-        if charging != onPower { charging = onPower }
+        if externalPower != onPower { externalPower = onPower }
         let next = BatteryDetails(charging: isCharging, lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled)
         if details != next { details = next }
         onPowerSample(PowerSample(percent: level, externalPower: onPower))

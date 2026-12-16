@@ -13,7 +13,7 @@ enum LidFoldReadiness: Equatable {
     }
     var message: String {
         switch self {
-        case .disabled: String(localized: "Turn on Lid Fold and Duo lid closing above.")
+        case .disabled: String(localized: "Turn on Lid Fold above.")
         case .permissionNeeded: String(localized: "Screen Recording permission is needed for Brim to fold your desktop.")
         case .reduceMotion: String(localized: "Paused while macOS Reduce Motion is enabled.")
         case .sensorUnavailable: String(localized: "Waiting for a compatible hinge sensor. Check the sensor status above.")
@@ -41,7 +41,7 @@ struct LidSetupStatus: Equatable {
     init(readiness: LidFoldReadiness, capture: LidCaptureCheck) {
         ready = readiness == .ready && capture == .verified
         switch readiness {
-        case .disabled: title = String(localized: "Off"); detail = String(localized: "Turn on Lid fold to get started.")
+        case .disabled: title = String(localized: "Off"); detail = String(localized: "Turn on Lid Fold to get started.")
         case .permissionNeeded: title = String(localized: "Allow desktop access"); detail = String(localized: "Allow Screen Recording for Brim so it can fold your desktop.")
         case .reduceMotion: title = String(localized: "Paused by Reduce Motion"); detail = String(localized: "Turn off Reduce Motion in macOS Accessibility settings to use the fold.")
         case .sensorUnavailable: title = String(localized: "Checking the hinge sensor"); detail = String(localized: "A compatible MacBook hinge sensor is required.")
@@ -72,6 +72,7 @@ final class LidEffectService {
     var captureMessage: String?
     private(set) var captureCheck = LidCaptureCheck.unverified
     private var setupProbeTask: Task<Void, Never>?
+    private var probes = 0
     private let reader = LidAngleReader()
     private var task: Task<Void, Never>?
     private var readerCloseTask: Task<Void, Never>?
@@ -128,7 +129,11 @@ final class LidEffectService {
                         self.snapshot = nil; self.captureAttempted = false; self.captureTask?.cancel()
                     }
                 }
-                try? await Task.sleep(for: .seconds(Date() < movingUntil ? 1.0 / 60 : 1.0 / 8))
+                // Quick only when there's a fold to draw; without Screen Recording or with Reduce Motion, a slow read
+                // still keeps the angle in Settings live.
+                let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, access = self.hasScreenAccess()
+                let canFold = access && !reduceMotion
+                try? await Task.sleep(for: .seconds(!canFold ? 1 : Date() < movingUntil ? 1.0 / 60 : 1.0 / 8))
             }
         }
     }
@@ -154,13 +159,18 @@ final class LidEffectService {
               !AppEnvironment.isSmokeTest, setupProbeTask == nil,
               force || captureCheck == .unverified else { return }
         let ticket = generation
+        probes += 1
+        let probe = probes
         captureCheck = .checking
         setupProbeTask = Task { [weak self] in
             guard let self else { return }
-            defer { if self.generation == ticket { self.setupProbeTask = nil } }
+            // Only this probe's own handle: one cancelled while another began mustn't let go of the new one.
+            defer { if self.probes == probe { self.setupProbeTask = nil } }
             do {
                 _ = try await self.desktopImage()
-                guard !Task.isCancelled, self.generation == ticket, !self.suspended else { return }
+                guard !Task.isCancelled, self.generation == ticket else { return }
+                // Finished as the displays slept: asked again on wake rather than left spinning.
+                guard !self.suspended else { self.captureCheck = .unverified; return }
                 self.captureCheck = .verified; self.captureMessage = nil
             } catch {
                 guard !Task.isCancelled, self.generation == ticket else { return }
@@ -287,7 +297,10 @@ final class LidEffectService {
         })
     }
     private func resetVisuals() {
-        setupProbeTask?.cancel(); setupProbeTask = nil; captureCheck = .unverified
+        // A check that already has its answer keeps it: locking or waking doesn't need the whole desktop captured
+        // again just for Settings. A real fold capture updates it anyway.
+        if captureCheck == .checking { captureCheck = .unverified }
+        setupProbeTask?.cancel(); setupProbeTask = nil
         progress = 0; renderedProgress = 0; snapshotReadyAt = nil; referenceAngle = nil; snapshot = nil; captureAttempted = false; captureRetryAfter = .distantPast
         captureTask?.cancel(); panel?.orderOut(nil)
     }

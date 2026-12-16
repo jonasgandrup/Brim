@@ -31,7 +31,7 @@ final class MediaService {
     /// macOS isn't sharing what's playing, so Music and Spotify are the only way left.
     var offersPlayerAccess: Bool { !playerAccess && !systemAvailable && message != nil }
     /// Music or Spotify is playing without artwork, which only they can supply.
-    var offersArtworkAccess: Bool { !playerAccess && artwork == nil && source.map { ["com.apple.Music", "com.spotify.client"].contains($0) } == true }
+    var offersArtworkAccess: Bool { !playerAccess && artwork == nil && !coverOnItsWay && source.map { ["com.apple.Music", "com.spotify.client"].contains($0) } == true }
     let sleepTimer = MediaSleepTimer()
     private(set) var players: [MediaPlayer] = []
     private(set) var pinnedPlayer: MediaPlayer?
@@ -251,26 +251,35 @@ final class MediaService {
                 return
             }
             guard self.playerAccess else {
-                if !self.bridgesGap() { self.clearPlayback(); self.message = self.systemAvailable ? nil : String(localized: "Now Playing isn’t available.") }
+                if switching || !self.bridgesGap() { self.clearPlayback(); self.message = self.systemAvailable ? nil : String(localized: "Now Playing isn’t available.") }
                 self.refreshing = false
                 return
             }
+            // A track the system feed showed is held through a gap the same way with Music & Spotify access on, rather
+            // than handed to them for a moment.
+            if self.systemTransport, !switching, self.bridgesGap() { self.refreshing = false; return }
             let known = self.artwork == nil ? nil : self.source.map { (source: $0, title: self.title) }
             let native = await PlayerAutomation.snapshot(runningPlayers: PlayerAutomation.runningPlayers(), coverAlreadyHeld: known)
             guard self.stillWanted(currentGeneration, selection) else { return }
             self.refreshing = false
             guard let native else {
-                guard !self.bridgesGap() else { return }
+                guard switching || !self.bridgesGap() else { return }
                 self.clearPlayback()
                 self.message = self.systemAvailable ? String(localized: "No media session is available.") : String(localized: "Player access unavailable. Check Automation access in System Settings.")
                 return
             }
-            self.gapClosed()
-            self.systemTransport = false; self.identifier = ""; self.playerPath = ""; self.timeline = nil; self.seekSupported = false; self.cancelScrub()
-            let sameTrack = native.title == self.title && native.source == self.source
+            // Neither player has a track: the same as finding nothing, gap included.
+            guard !native.source.isEmpty else {
+                if switching || !self.bridgesGap() { self.clearPlayback(); self.message = nil }
+                return
+            }
+            // Cleared first, so a card from Automation starts as clean as one from the system feed. A cover it left
+            // out because this track's is already showing stays.
+            let kept = native.title == self.title && native.source == self.source ? self.artwork : nil
+            self.clearPlayback()
             self.title = native.title; self.artist = native.artist; self.playing = native.playing
-            self.setSource(native.source.isEmpty ? nil : native.source, name: native.source == "com.spotify.client" ? "Spotify" : native.source == "com.apple.Music" ? "Music" : String(localized: "Now Playing"))
-            if let image = native.artwork.flatMap(MediaCover.image) { self.artwork = image } else if !sameTrack { self.artwork = nil }
+            self.setSource(native.source, name: native.source == "com.spotify.client" ? "Spotify" : "Music")
+            self.artwork = native.artwork.flatMap(MediaCover.image) ?? kept
             self.message = nil
         }
     }
@@ -287,7 +296,7 @@ final class MediaService {
 
     func apply(_ snapshot: SystemMediaSnapshot) {
         guard snapshot.hasMedia else { clearPlayback(); return }
-        gapClosed()
+        gapSince = nil
         let nextSource = snapshot.source ?? "system.nowplaying"
         let nextTitle = snapshot.title ?? String(localized: "Untitled media")
         let nextIdentifier = snapshot.identifier ?? ""
@@ -301,10 +310,9 @@ final class MediaService {
         identifier = nextIdentifier; playerPath = nextPath; seekSupported = snapshot.canSeek == true
         if !seekSupported { invalidateScrub() }
         if coverChanged { artwork = covers.cover(source: nextSource, title: nextTitle, identifier: nextIdentifier); artworkTask?.cancel(); artworkKey = "" }
-        // A player that had a cover for the last track will have one for this: an empty tile waits for it, not the app icon.
-        coverOnItsWay = coverChanged ? artwork == nil && hadCover : false
-        // Nothing may announce the cover arriving: look once more, and a track that has none shows the app instead.
-        if coverOnItsWay { readAgain(after: 1) }
+        // A player that had a cover for the last track will have one for this: an empty tile waits for it, not the app
+        // icon. Another read of the same track doesn't settle it; the one made for it does.
+        coverOnItsWay = coverChanged ? artwork == nil && hadCover : coverOnItsWay && readAgainTask != nil
         systemTransport = true; title = nextTitle; artist = snapshot.artist ?? ""
         playing = (snapshot.rate ?? 0) > 0
         setSource(nextSource, name: [snapshot.sourceName, players.first(where: { $0.source == nextSource })?.name].compactMap { $0 }.first(where: { !$0.isEmpty }) ?? String(localized: "Media"), parent: snapshot.parentSource)
@@ -322,6 +330,9 @@ final class MediaService {
                 if artwork == nil { changeWaiting = true; readWaitingChange() }
             }
         }
+        if artwork != nil { coverOnItsWay = false }
+        // Nothing may announce the cover arriving: look once more, and a track that has none shows the app instead.
+        if coverOnItsWay { readAgain(after: coverWait) } else { readAgainTask?.cancel(); readAgainTask = nil }
         message = nil
     }
     private func setSource(_ bundle: String?, name: String, parent: String? = nil) {
@@ -351,6 +362,8 @@ final class MediaService {
     @ObservationIgnored private var readAgainTask: Task<Void, Never>?
     /// How long a track a read can't find stays before it's let go.
     @ObservationIgnored var gapAllowance: TimeInterval = 1
+    /// How long a new track waits for a cover nothing announces before showing the app instead.
+    @ObservationIgnored var coverWait: TimeInterval = 1
     /// Between tracks, or while a stream catches up, a player can publish nothing for a moment. The track showing
     /// stays as it is and is read again shortly; only a read that still finds nothing then lets it go. Like the iPhone,
     /// a track change never folds the island away and back. A pause isn't a gap: the player still names its track.
@@ -378,7 +391,7 @@ final class MediaService {
         gapClosed()
         title = String(localized: "Nothing playing"); artist = ""; setSource(nil, name: String(localized: "Now Playing"))
         seekTask?.cancel(); cancelScrub(); seekSupported = false; identifier = ""; playerPath = ""
-        artwork = nil; coverOnItsWay = false; timeline = nil; playing = false; systemTransport = false; artworkKey = ""
+        artwork = nil; coverOnItsWay = false; timeline = nil; playing = false; systemTransport = false; artworkKey = ""; currentProcessID = 0
         artworkTask?.cancel()
     }
     func stop() {

@@ -376,8 +376,10 @@ private actor PlaybackFeed {
     media.stop()
 }
 
-@Test @MainActor func aNewTrackWaitsForItsCoverInsteadOfFlashingTheAppIcon() {
-    let media = MediaService()
+@Test @MainActor func aNewTrackWaitsForItsCoverInsteadOfFlashingTheAppIcon() async {
+    let feed = PlaybackFeed(main: session(playerA, title: "Next track"), rates: [:])
+    let media = following(feed)
+    media.coverWait = 0.15
     let image = NSImage(size: NSSize(width: 8, height: 8))
     image.lockFocus(); NSColor.red.setFill(); NSRect(x: 0, y: 0, width: 8, height: 8).fill(); image.unlockFocus()
     var first = session(playerA)
@@ -385,8 +387,11 @@ private actor PlaybackFeed {
     media.apply(first)
     media.apply(session(playerA, title: "Next track"))
     #expect(media.artwork == nil); #expect(media.coverOnItsWay)
-    // No cover by the next reading: this player has none for it, so the app icon is right.
+    // Another read in between, as when two announcements arrive, still waits.
     media.apply(session(playerA, title: "Next track"))
+    #expect(media.coverOnItsWay)
+    // No cover by the read made for it: this player has none for this track, so the app icon is right.
+    try? await Task.sleep(for: .milliseconds(400)); await settled(media)
     #expect(!media.coverOnItsWay)
     // A player that never had a cover shows its icon straight away.
     media.apply(session(playerB)); #expect(!media.coverOnItsWay)
@@ -420,6 +425,18 @@ private actor PlaybackFeed {
     #expect(media.title == "Two")
     for _ in 0..<100 where media.source != nil { try? await Task.sleep(for: .milliseconds(10)) }
     #expect(media.source == nil && !media.playing)
+    media.stop()
+}
+
+@Test @MainActor func musicAndSpotifyAccessDoesNotCutTheGapShort() async {
+    let feed = PlaybackFeed(main: session(playerA, title: "One"), rates: [:])
+    let media = following(feed)
+    media.playerAccess = true; media.gapAllowance = 30
+    media.refresh(); await settled(media)
+    // The gap is held as without access, rather than asking Music and Spotify, who have nothing, for a moment.
+    await feed.set(main: .init(available: true, source: playerA.source))
+    media.playbackChanged(); await settled(media)
+    #expect(media.source == playerA.source && media.title == "One" && media.playing)
     media.stop()
 }
 

@@ -13,6 +13,11 @@ struct BluetoothDevice: Identifiable, Equatable, Sendable {
     var batteryCase: Int?
     /// The level that matters most: the emptier bud for AirPods, otherwise the device itself.
     var level: Int? { [left, right].compactMap { $0 }.min() ?? main ?? batteryCase }
+    /// Headphones and speakers: what an audio change, the only thing that starts a reading, is about.
+    var isAudio: Bool {
+        let lower = name.lowercased()
+        return ["Headphones", "Headset", "Speaker"].contains(kind) || lower.contains("airpods") || lower.contains("beats")
+    }
     var symbol: String {
         let lower = name.lowercased()
         if lower.contains("airpods max") { return "airpods.max" }
@@ -27,7 +32,8 @@ struct BluetoothDevice: Identifiable, Equatable, Sendable {
 }
 
 enum BluetoothReport {
-    /// Reads `system_profiler SPBluetoothDataType -json`: only connected devices that publish a battery level.
+    /// Reads `system_profiler SPBluetoothDataType -json`: connected devices that publish a battery level, and
+    /// headphones and speakers that don't, so their arrival can still be shown.
     static func parse(_ data: Data) -> [BluetoothDevice] {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let controllers = root["SPBluetoothDataType"] as? [[String: Any]] else { return [] }
@@ -40,7 +46,7 @@ enum BluetoothReport {
                         id: (info["device_address"] as? String) ?? name, name: name, kind: (info["device_minorType"] as? String) ?? "",
                         main: percent(info["device_batteryLevelMain"]), left: percent(info["device_batteryLevelLeft"]),
                         right: percent(info["device_batteryLevelRight"]), batteryCase: percent(info["device_batteryLevelCase"]))
-                    if device.level != nil { devices.append(device) }
+                    if device.level != nil || device.isAudio { devices.append(device) }
                 }
             }
         }
@@ -54,7 +60,8 @@ enum BluetoothReport {
 }
 
 /// Battery levels come from System Information's own report, which needs no Bluetooth permission.
-/// It's read at start and when audio devices change (headphones connecting), never on a timer.
+/// It's read at start and when audio devices change (headphones connecting), never on a timer, so only headphones
+/// and speakers are announced as they connect.
 @MainActor @Observable final class BluetoothBatteries {
     private(set) var devices: [BluetoothDevice] = []
     @ObservationIgnored var onConnected: (BluetoothDevice) -> Void = { _ in }
@@ -104,7 +111,9 @@ enum BluetoothReport {
     func apply(_ next: [BluetoothDevice]) {
         if next != devices { devices = next }
         let ids = Set(next.map(\.id))
-        if let known { next.filter { !known.contains($0.id) }.forEach(onConnected) }
+        // Only sound devices are news here: a reading follows an audio change, so a keyboard first seen in it may have
+        // connected long before. One card per reading, since each would replace the last.
+        if let known, let arrived = next.first(where: { !known.contains($0.id) && $0.isAudio }) { onConnected(arrived) }
         known = ids
     }
 }

@@ -103,7 +103,11 @@ enum MeetingLink {
         let now = Date()
         let predicate = store.predicateForEvents(withStart: now, end: now.addingTimeInterval(86_400), calendars: nil)
         var sources: [String: EKEvent] = [:]
-        let events = store.events(matching: predicate).map { (event: EKEvent) -> NextEvent.Candidate in
+        // Cancelled events and invitations you declined are still in the calendar, but nothing you're going to.
+        let attending = store.events(matching: predicate).filter { (event: EKEvent) -> Bool in
+            event.status != .canceled && event.attendees?.first(where: \.isCurrentUser)?.participantStatus != .declined
+        }
+        let events = attending.map { (event: EKEvent) -> NextEvent.Candidate in
             let id = event.eventIdentifier ?? UUID().uuidString, start = event.startDate ?? now
             sources["\(id)@\(start.timeIntervalSinceReferenceDate)"] = event
             return (id: id, title: event.title ?? String(localized: "Event"), start: start, end: event.endDate ?? now, allDay: event.isAllDay, meetingURL: nil)

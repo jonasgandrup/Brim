@@ -66,6 +66,12 @@ import AppKit
     #expect(restored.remaining > 24 * 60)
     restored.cancel()
     #expect(IslandTimer(defaults: defaults).state.phase == .idle)
+    // The length last chosen outlives the timer, and a plain timer started mid-session ends the session.
+    restored.minutes = 25; restored.start(); restored.cancel()
+    #expect(IslandTimer(defaults: defaults).minutes == 25)
+    restored.startFocus(); restored.start(seconds: 600)
+    #expect(restored.focus == nil && restored.state.duration == 600)
+    restored.cancel()
 }
 
 // MARK: Power
@@ -105,7 +111,9 @@ import AppKit
       "device_not_connected":[{"Old Mouse":{"device_address":"11:22","device_batteryLevelMain":"10%"}}]}]}
     """
     let devices = BluetoothReport.parse(try #require(json.data(using: .utf8)))
-    #expect(devices.map(\.name) == ["Jonas AirPods Pro", "Magic Keyboard"])
+    // A speaker with no battery stays, so its arrival can be shown; a keyboard with none wouldn't be news.
+    #expect(devices.map(\.name) == ["Jonas AirPods Pro", "Magic Keyboard", "Speaker"])
+    #expect(devices[2].level == nil && devices[2].isAudio)
     #expect(devices[0].level == 64)
     #expect(devices[0].symbol == "airpods.pro")
     #expect(devices[1].level == 55)
@@ -123,6 +131,11 @@ import AppKit
     batteries.apply([keyboard, airpods])
     batteries.apply([keyboard, airpods])
     #expect(connected == ["AirPods"])
+    // A mouse first seen when headphones connect connected earlier, unannounced; the headphones are the news.
+    let mouse = BluetoothDevice(id: "3", name: "Magic Mouse", kind: "Mouse", main: 70)
+    let beats = BluetoothDevice(id: "4", name: "Beats Studio", kind: "Headphones", main: 40)
+    batteries.apply([keyboard, airpods, mouse, beats])
+    #expect(connected == ["AirPods", "Beats Studio"])
 }
 
 // MARK: URL commands

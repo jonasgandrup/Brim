@@ -207,6 +207,10 @@ import Observation
     // A browser tab just below or beside the camera isn't the island.
     #expect(!target.contains(CGPoint(x: display.midX, y: display.maxY - 34)))
     #expect(!target.contains(CGPoint(x: display.midX + 185 / 2 + 2, y: display.maxY - 10)))
+    // Without a notch it stays in the menu bar, off the tabs and title bars just below.
+    let plain = IslandLayout(cutoutWidth: 190, menuBarHeight: 28, hasHardwareNotch: false).idleHoverFrame(on: display)
+    #expect(plain.contains(CGPoint(x: display.midX, y: display.maxY - 10)))
+    #expect(!plain.contains(CGPoint(x: display.midX, y: display.maxY - 26)))
 }
 
 @Test func aNoticeTakesLessRoomThanTheFullIsland() {

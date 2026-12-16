@@ -478,7 +478,6 @@
 "Timer" = "Timer";
 "Timer finished" = "Timeren er færdig";
 "Timer started" = "Timer startet";
-"Timer, %@ left" = "Timer, %@ tilbage";
 "Time’s up" = "Tiden er gået";
 "Top and bottom meet at a recessed hinge." = "Top og bund mødes ved et forsænket hængsel.";
 "Track timer cancelled · track changed" = "Nummertimer annulleret · nummeret skiftede";
@@ -490,8 +489,8 @@
 "Try Again" = "Prøv igen";
 "Turn off Reduce Motion in macOS Accessibility settings to use the fold." = "Slå Reducer bevægelse fra under Tilgængelighed i macOS for at bruge folden.";
 "Turn On" = "Slå til";
-"Turn on Lid Fold and Duo lid closing above." = "Slå Lågfold til ovenfor.";
-"Turn on Lid fold to get started." = "Slå Lågfold til for at komme i gang.";
+"Turn on Lid Fold above." = "Slå Lågfold til ovenfor.";
+"Turn on Lid Fold to get started." = "Slå Lågfold til for at komme i gang.";
 "Turn On Downloads & AirDrop" = "Slå Overførsler og AirDrop til";
 "Turn on Brim in macOS settings. If it’s already on, choose Restart Brim above to finish setup." = "Slå Brim til i macOS-indstillingerne. Hvis den allerede er slået til, så vælg Genstart Brim ovenfor for at afslutte konfigurationen.";
 "Type to search" = "Skriv for at søge";
@@ -545,3 +544,6 @@
 "Turn on Files to keep copied files." = "Slå Arkiver til for at gemme kopierede arkiver.";
 "Join the meeting" = "Deltag i mødet";
 "A name can’t contain “/” or “:”." = "Et navn kan ikke indeholde “/” eller “:”.";
+"Stop Alarm" = "Stop alarm";
+"Snoozed" = "Slumrer";
+"Use a known mass of up to 500 g." = "Brug en kendt vægt på højst 500 g.";

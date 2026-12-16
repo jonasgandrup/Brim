@@ -58,11 +58,14 @@ struct IslandLayout {
     static let bubbleGap: CGFloat = 6
     var headerHeight: CGFloat { hasHardwareNotch ? menuBarHeight : 38 }
     func idleHoverFrame(on screen: CGRect) -> CGRect {
-        // Exactly the camera housing: browser tabs and menus sit right beside and below it.
+        // Exactly the camera housing: browser tabs and menus sit right beside and below it. Without a notch, the
+        // middle of the menu bar, never the window content underneath it.
         let width = hasHardwareNotch ? cutoutWidth : compactSize.width
-        let height = hasHardwareNotch ? headerHeight : compactSize.height
-        return CGRect(x: screen.midX - width / 2, y: screen.maxY - topGap - height, width: width, height: height)
+        let height = hasHardwareNotch ? menuBarHeight : min(menuBarHeight, Self.plainMenuBarHeight)
+        return CGRect(x: screen.midX - width / 2, y: screen.maxY - height, width: width, height: height)
     }
+    /// The menu bar on a display without a notch.
+    static let plainMenuBarHeight: CGFloat = 24
     var topGap: CGFloat { hasHardwareNotch ? 0 : 8 }
     func frame(on screen: CGRect, expanded: Bool, notice: Bool = false, paneHeight: CGFloat? = nil) -> CGRect {
         let size = expanded ? (notice ? noticeSize : fittedSize(paneHeight)) : compactSize

@@ -56,6 +56,7 @@ enum BrowserApps {
             .init(source: snapshot.hasMedia ? snapshot.source : nil, playing: snapshot.isPlaying, app: !isBrowser(snapshot.parentSource ?? snapshot.source))
         }
         let mainCandidate = candidate(main)
+        let previousMain = lastMain
         var lookElsewhere = mainCandidate != lastMain
         lastMain = mainCandidate
         let readAgain = checkShownAgain
@@ -65,7 +66,12 @@ enum BrowserApps {
                 if current.isPlaying || readAgain {
                     var answer = await read(player)
                     // A player between tracks can answer with nothing for a moment, so it gets a second chance.
-                    if answer?.hasMedia != true { try? await Task.sleep(for: .milliseconds(300)); answer = await read(player) }
+                    if answer?.hasMedia != true {
+                        try? await Task.sleep(for: .milliseconds(300))
+                        if calledOff(restoring: previousMain, readAgain: readAgain) { return main }
+                        answer = await read(player)
+                    }
+                    if calledOff(restoring: previousMain, readAgain: readAgain) { return main }
                     if let answer, answer.hasMedia { shown = answer }
                     else { shown = nil; lastMain = nil; lookElsewhere = true } // Looked at again on the next reading too, should it come back.
                 }
@@ -76,7 +82,9 @@ enum BrowserApps {
         // Music that was already going under a video, or before Brim started.
         if lookElsewhere, shown.map({ !candidate($0).listening }) ?? true, !mainCandidate.listening {
             for player in players where player.source != main.source && player.source != shown?.source && !isBrowser(player.source) {
-                if let answer = await read(player), answer.isPlaying { shown = answer; break }
+                let answer = await read(player)
+                if calledOff(restoring: previousMain, readAgain: readAgain) { return main }
+                if let answer, answer.isPlaying { shown = answer; break }
             }
         }
         guard let current = shown, NowPlayingCandidate.pick(main: mainCandidate, shown: candidate(current)) == .shown else {
@@ -84,5 +92,13 @@ enum BrowserApps {
             return main
         }
         return current
+    }
+    /// A read called off midway (a click, another player chosen, Now Playing turned off) stops reading players and
+    /// leaves the chooser as it found it, for the read that replaces it.
+    private func calledOff(restoring previousMain: NowPlayingCandidate?, readAgain: Bool) -> Bool {
+        guard Task.isCancelled else { return false }
+        lastMain = previousMain
+        if readAgain { checkShownAgain = true }
+        return true
     }
 }

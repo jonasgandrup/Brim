@@ -23,15 +23,16 @@ extension NotchController {
         guard panel != nil, !presentationMode, ProcessInfo.processInfo.systemUptime - pending.at < 5 else { pendingTool = nil; return }
         guard !transitioning, !suspended else { return }
         pendingTool = nil
-        switch pending.tool {
-        case .island: openInContext()
-        case .nowPlaying: selectedTab = .music
-        case .files: selectedTab = .files
-        case .clipboard: selectedTab = .clipboard
-        case .clock: selectedTab = .timer
-        case .transfers: selectedTab = .transfers
+        let tab: IslandTab? = switch pending.tool {
+        case .island: nil
+        case .nowPlaying: .music
+        case .files: .files
+        case .clipboard: .clipboard
+        case .clock: .timer
+        case .transfers: .transfers
         }
-        if pending.tool != .island { openFromMenu() }
+        // A section that's turned off isn't opened by a link either: the island opens on what's happening instead.
+        if let tab, shows(tab) { selectedTab = tab; openFromMenu() } else { openInContext() }
         if pending.fromKeyboard && expanded { startKeyboardSession() }
     }
     // MARK: System events
@@ -83,7 +84,14 @@ extension NotchController {
         }
     }
     func deviceConnected(_ device: BluetoothDevice) {
-        guard preferences?.bluetoothBatteries == true, device.level != nil else { return }
+        guard preferences?.bluetoothBatteries == true else { return }
+        // A speaker with no battery to show gets the card the accessory card stood in for.
+        guard device.level != nil else {
+            if preferences?.systemChanges == true, !expanded, feedback == nil {
+                showFeedback(String(localized: "Playing on \(device.name)"), symbol: device.symbol, tint: .white, seconds: 2.5)
+            }
+            return
+        }
         haptic(.land)
         showFeedback(device.name, symbol: device.symbol, tint: .white, device: device, seconds: 4)
     }

@@ -93,7 +93,7 @@ struct FocusCycle: Codable, Equatable {
         guard let data = defaults?.data(forKey: Self.storageKey),
               let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return }
         minutes = saved.minutes
-        guard saved.state.restorable(at: Date()) else { defaults?.removeObject(forKey: Self.storageKey); return }
+        guard saved.state.restorable(at: Date()) else { return }
         state = saved.state; focus = saved.focus
         if state.phase == .running { runTicker() }
     }
@@ -136,22 +136,24 @@ struct FocusCycle: Codable, Equatable {
     }
     var progress: Double { progress(at: Date()) }
     func progress(at date: Date) -> Double { state.duration > 0 ? min(1, max(0, 1 - state.remaining(at: date) / state.duration)) : 0 }
-    func start() { focus = nil; start(seconds: Double(minutes) * 60) }
-    func start(seconds: TimeInterval) {
-        guard seconds.isFinite, seconds > 0, seconds <= 86400 else { return }
-        state.start(seconds: seconds, at: Date()); runTicker(); save()
-    }
+    func start() { start(seconds: Double(minutes) * 60) }
+    /// A plain timer, which ends any focus session rather than becoming one of its phases.
+    func start(seconds: TimeInterval) { focus = nil; run(seconds: seconds) }
     /// Runs the timer that just ended again, however it was started.
-    func repeatLast() { focus = nil; start(seconds: state.duration) }
+    func repeatLast() { start(seconds: state.duration) }
     func startFocus(_ cycle: FocusCycle = FocusCycle()) {
         focus = cycle
-        start(seconds: Double(cycle.minutes) * 60)
+        run(seconds: Double(cycle.minutes) * 60)
     }
     /// Ends the current focus phase early and moves on, as if it had finished.
     func skipFocusPhase() {
         guard var cycle = focus else { return }
         cycle.advance(); focus = cycle
-        start(seconds: Double(cycle.minutes) * 60)
+        run(seconds: Double(cycle.minutes) * 60)
+    }
+    private func run(seconds: TimeInterval) {
+        guard seconds.isFinite, seconds > 0, seconds <= 86400 else { return }
+        state.start(seconds: seconds, at: Date()); runTicker(); save()
     }
     func pause() {
         guard state.phase == .running else { return }
@@ -167,7 +169,7 @@ struct FocusCycle: Codable, Equatable {
             // Focus sessions roll straight into the next phase, like a kitchen timer you never have to reset.
             cycle.advance(); focus = cycle
             finishedTitle = cycle.announcement
-            start(seconds: Double(cycle.minutes) * 60)
+            run(seconds: Double(cycle.minutes) * 60)
         } else {
             finishedTitle = String(localized: "Timer finished")
             save()
@@ -187,13 +189,11 @@ struct FocusCycle: Codable, Equatable {
             }
         }
     }
+    /// The length last used is kept even with no timer running, so the presets still lead with it after a relaunch.
     private func save() {
-        guard let defaults else { return }
-        if state.restorable(at: Date()), let data = try? JSONEncoder().encode(Saved(state: state, focus: focus, minutes: minutes)) {
-            defaults.set(data, forKey: Self.storageKey)
-        } else {
-            defaults.removeObject(forKey: Self.storageKey)
-        }
+        let restorable = state.restorable(at: Date())
+        let saved = Saved(state: restorable ? state : CountdownState(), focus: restorable ? focus : nil, minutes: minutes)
+        if let data = try? JSONEncoder().encode(saved) { defaults?.set(data, forKey: Self.storageKey) }
     }
 }
 

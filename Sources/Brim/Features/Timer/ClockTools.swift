@@ -68,6 +68,8 @@ enum ClockMode: String, CaseIterable {
     var alarmRepeat: AlarmRepeat = .once { didSet { defaults.set(alarmRepeat.rawValue, forKey: "clockAlarmRepeat") } }
     private(set) var alarmDate: Date?
     private(set) var ringing = false
+    /// The alarm waiting now is a snooze, not the time that was set: cancelling it mustn't end a repeating series.
+    private(set) var snoozed = false
     var notice: String?
     @ObservationIgnored var onAlarm: () -> Void = {}
     private var alarmTicker: Task<Void, Never>?
@@ -105,6 +107,10 @@ enum ClockMode: String, CaseIterable {
                 MainActor.assumeIsolated { if self?.alarmDate != nil { self?.runAlarmTicker() } }
             })
         }
+        // An alarm is a time of day where the Mac is: after travel, 7:00 is 7:00 in the new time zone.
+        clockObservers.append(NotificationCenter.default.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.followTimeZone() }
+        })
     }
     /// Nothing ticks while the stopwatch runs: its views count up on their own.
     func toggleStopwatch() {
@@ -139,7 +145,7 @@ enum ClockMode: String, CaseIterable {
         }
     }
     func cancelAlarm() {
-        alarmTicker?.cancel(); alarmTicker = nil; alarmDate = nil; ringing = false
+        alarmTicker?.cancel(); alarmTicker = nil; alarmDate = nil; ringing = false; snoozed = false
         defaults.removeObject(forKey: "clockAlarmDate")
         if notificationsEnabled {
             UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [notificationID])
@@ -151,7 +157,15 @@ enum ClockMode: String, CaseIterable {
         cancelAlarm()
         if alarmRepeat != .once { arm() }
     }
-    func snooze() { arm(at: Date().addingTimeInterval(300)) }
+    func snooze() { arm(at: Date().addingTimeInterval(300)); snoozed = alarmDate != nil }
+    /// Cancels what's waiting. A snoozed repeating alarm goes back to its next set time rather than stopping for good.
+    func cancelPending() { if snoozed { stopAlarm() } else { cancelAlarm() } }
+    private func followTimeZone() {
+        NSTimeZone.resetSystemTimeZone()
+        guard alarmDate != nil, !snoozed, let set = defaults.object(forKey: "clockAlarmMinutes") as? Int,
+              let time = Calendar.current.date(bySettingHour: set / 60 % 24, minute: set % 60, second: 0, of: Date()) else { return }
+        alarmTime = time; arm()
+    }
     func checkAlarm(at now: Date) {
         guard let date = alarmDate, now >= date else { return }
         // A repeating alarm stays on record while it rings, so quitting Brim then doesn't end the series.
@@ -263,8 +277,9 @@ struct IslandClockView: View {
                         }.frame(maxWidth: .infinity)
                     } else if let date = clock.alarmDate {
                         Text(date, format: .dateTime.weekday(.abbreviated).hour().minute()).font(.system(size: 22, weight: .light)).frame(maxWidth: .infinity)
-                        if clock.alarmRepeat != .once { Text(clock.alarmRepeat.repeatsText).font(.system(size: 10)).foregroundStyle(.secondary).frame(maxWidth: .infinity) }
-                        TimerActionButton(title: "Cancel Alarm", symbol: "xmark") { clock.cancelAlarm() }.frame(maxWidth: .infinity)
+                        if clock.snoozed { Text("Snoozed").font(.system(size: 10)).foregroundStyle(.secondary).frame(maxWidth: .infinity) }
+                        else if clock.alarmRepeat != .once { Text(clock.alarmRepeat.repeatsText).font(.system(size: 10)).foregroundStyle(.secondary).frame(maxWidth: .infinity) }
+                        TimerActionButton(title: "Cancel Alarm", symbol: "xmark") { clock.cancelPending() }.frame(maxWidth: .infinity)
                     } else {
                         HStack {
                             DatePicker("Time", selection: $clock.alarmTime, displayedComponents: .hourAndMinute).labelsHidden().datePickerStyle(.field)

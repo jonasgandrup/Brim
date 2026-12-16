@@ -201,7 +201,8 @@ final class WindowSwitcher {
     @ObservationIgnored private var keyTap: SwitcherKeyTap?
     private var captureTask: Task<Void, Never>?
     private var preferences: Preferences?
-    private var swallowedTab = false { didSet { syncKeyTap() } }
+    /// Keys whose press the switcher kept, so their release is kept from the app too, and no other release is.
+    private var swallowedKeys: Set<Int64> = [] { didSet { syncKeyTap() } }
     private var awaitingPresentation = false { didSet { syncKeyTap() } }
     private var activateWhenReady = false
     private var pendingSteps = 0
@@ -216,7 +217,7 @@ final class WindowSwitcher {
         switch preferences?.shortcut ?? .command { case .option: .maskAlternate; case .control: .maskControl; case .command: .maskCommand }
     }
     /// The tap reads only these two things, so it can let every other key through on its own.
-    private func syncKeyTap() { keyTap?.update(engaged: visible || searching || awaitingPresentation || swallowedTab, modifier: modifier) }
+    private func syncKeyTap() { keyTap?.update(engaged: visible || searching || awaitingPresentation || !swallowedKeys.isEmpty, modifier: modifier) }
     /// A click in another app puts the switcher away. Searching outlives the modifier, and would hold every key.
     @ObservationIgnored private var clickWatch: Any?
     private func syncClickWatch() {
@@ -231,7 +232,8 @@ final class WindowSwitcher {
         guard preferences.switcherEnabled else { stop(); status = String(localized: "Off"); return }
         guard AXIsProcessTrusted() else { stop(); status = String(localized: "Accessibility permission required"); return }
         syncKeyTap()
-        guard keyTap?.running != true else { return }
+        // Already listening: a problem shown earlier, such as thumbnails failing once, is asked about afresh next time.
+        guard keyTap?.running != true else { status = String(localized: "Ready"); return }
         if let front = NSWorkspace.shared.frontmostApplication?.processIdentifier, recentApps.isEmpty { noteActivated(front) }
         if activationObserver == nil {
             activationObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
@@ -240,24 +242,35 @@ final class WindowSwitcher {
             }
         }
         let keyTap = keyTap ?? SwitcherKeyTap(handler: { [weak self] type, event in self?.handle(type: type, event: event) ?? false },
-                                              onDisabled: { [weak self] in self?.dismiss(activate: false) })
+                                              onDisabled: { [weak self] in self?.reset() })
         self.keyTap = keyTap
         syncKeyTap()
         guard keyTap.start() else { status = String(localized: "Could not intercept shortcut. Check Accessibility and Input Monitoring."); return }
         status = String(localized: "Ready")
     }
     func stop() {
-        awaitingPresentation = false; activateWhenReady = false; pendingSteps = 0
-        dismiss(activate: false)
-        keyTap?.stop(); swallowedTab = false
+        reset(); keyTap?.stop()
         if let activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(activationObserver) }
         activationObserver = nil
     }
+    /// Back to waiting for the shortcut. Also when macOS turned the tap off for a slow answer: the keys in between went
+    /// to apps, so nothing that was under way can be trusted to finish, and a switcher showing without its modifier
+    /// would act on the next Shift.
+    private func reset() {
+        awaitingPresentation = false; activateWhenReady = false; pendingSteps = 0
+        dismiss(activate: false); swallowedKeys.removeAll()
+    }
     private func handle(type: CGEventType, event: CGEvent) -> Bool {
+        let code = event.getIntegerValueField(.keyboardEventKeycode)
+        if type == .keyUp { return swallowedKeys.remove(code) != nil }
+        let swallowed = handleKey(type: type, code: code, event: event)
+        if swallowed && type == .keyDown { swallowedKeys.insert(code) }
+        return swallowed
+    }
+    private func handleKey(type: CGEventType, code: Int64, event: CGEvent) -> Bool {
         let modifier = self.modifier
         let otherHeld = [CGEventFlags.maskCommand, .maskAlternate, .maskControl].filter { $0 != modifier }.contains { event.flags.contains($0) }
         let held = event.flags.contains(modifier)
-        let code = event.getIntegerValueField(.keyboardEventKeycode)
         if type == .flagsChanged {
             if !held && !searching {
                 if awaitingPresentation { activateWhenReady = true }
@@ -265,8 +278,6 @@ final class WindowSwitcher {
             }
             return false
         }
-        if type == .keyUp && code == 48 && swallowedTab { swallowedTab = false; return true }
-        if type == .keyUp && visible && (searching || Self.actionKeys.contains(code)) { return true }
         guard type == .keyDown else { return false }
         if code == 48 && held && !otherHeld {
             let backwards = event.flags.contains(.maskShift)
@@ -281,7 +292,6 @@ final class WindowSwitcher {
                     if self.activateWhenReady { self.dismiss(activate: true) }
                 }
             } else { move(backwards: backwards) }
-            swallowedTab = true
             return true
         }
         if visible && searching { return handleSearchKey(code: code, event: event) }
@@ -304,7 +314,6 @@ final class WindowSwitcher {
         default: return false
         }
     }
-    private static let actionKeys: Set<Int64> = [44, 3, 12, 13, 4]
     private func handleSearchKey(code: Int64, event: CGEvent) -> Bool {
         switch code {
         case 53:
@@ -335,7 +344,10 @@ final class WindowSwitcher {
             AXUIElementSetMessagingTimeout(target.element, 0.25)
             if AXUIElementCopyAttributeValue(target.element, kAXCloseButtonAttribute as CFString, &value) == .success,
                let value, CFGetTypeID(value) == AXUIElementGetTypeID() {
-                AXUIElementPerformAction(unsafeDowncast(value, to: AXUIElement.self), kAXPressAction as CFString)
+                // The button is an element of its own with the default six-second wait; a slow close can't hold Brim up.
+                let button = unsafeDowncast(value, to: AXUIElement.self)
+                AXUIElementSetMessagingTimeout(button, 0.25)
+                AXUIElementPerformAction(button, kAXPressAction as CFString)
             }
             windows.removeAll { $0.id == target.id }
         }

@@ -54,6 +54,9 @@ import SwiftUI
         notice = String(localized: "Zero set. Keep that fingertip still and add your object beside it.")
     }
     func calibrate() {
+        guard knownGrams.isFinite, knownGrams > 0, knownGrams <= ScaleCalibration.maxKnownGrams else {
+            notice = String(localized: "Use a known mass of up to 500 g."); return
+        }
         guard let rawGrams, let baseline,
               let conversion = ScaleCalibration.factor(knownGrams: knownGrams, pressure: rawGrams, baseline: baseline) else {
             notice = String(localized: "Set zero first, then add a known mass while keeping the same fingertip contact."); return

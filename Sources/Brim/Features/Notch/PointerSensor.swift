@@ -9,7 +9,6 @@ import AppKit
     private var window: FloatingPanel?
     private let onPointer: @MainActor (CGPoint) -> Void
     init(onPointer: @escaping @MainActor (CGPoint) -> Void) { self.onPointer = onPointer }
-    var frame: CGRect? { window?.isVisible == true ? window?.frame : nil }
 
     /// Puts the sensor over `frame`, under the island's own window so the island keeps its clicks. Nil takes it away.
     func place(_ frame: CGRect?, below island: NSWindow?) {

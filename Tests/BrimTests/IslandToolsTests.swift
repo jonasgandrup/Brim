@@ -395,6 +395,20 @@ private func alarmDefaults(saved: Date, repeating: AlarmRepeat) throws -> (UserD
     clock.cancelAlarm(); clock.stop()
 }
 
+@Test @MainActor func cancellingASnoozeKeepsTheDailyAlarm() throws {
+    let date = Date().addingTimeInterval(3600)
+    let (defaults, suite) = try alarmDefaults(saved: date, repeating: .daily)
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let clock = ClockTools(defaults: defaults, notificationsEnabled: false)
+    clock.alarmTime = date; clock.arm()
+    clock.checkAlarm(at: date); clock.snooze()
+    #expect(clock.snoozed && !clock.ringing)
+    clock.cancelPending()
+    let next = try #require(clock.alarmDate)
+    #expect(!clock.snoozed && next > Date().addingTimeInterval(23 * 3600))
+    clock.cancelAlarm(); clock.stop()
+}
+
 @Test func stopwatchLapsKeepCountingPastTheOnesKept() {
     var stopwatch = StopwatchState()
     stopwatch.start(at: 0)

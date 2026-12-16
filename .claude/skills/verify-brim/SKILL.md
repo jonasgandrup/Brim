@@ -18,10 +18,15 @@ actually showed; if a check couldn't run, say so.
 ## 2. Lid fold and Screen Recording
 
 ```sh
-perl -e 'alarm 25; exec @ARGV' dist/Brim.app/Contents/MacOS/Brim --lid-diagnostics
+rm -f /tmp/brim-lid.json
+perl -e 'alarm 30; exec @ARGV' open -W -n --stdout /tmp/brim-lid.json dist/Brim.app --args --lid-diagnostics
+cat /tmp/brim-lid.json
 ```
 
-Prints JSON and exits (`timeout` isn't installed; the `perl alarm` stands in). Read:
+Quit any running Brim first: this starts the whole app for a moment. It goes through `open` so macOS judges
+Brim's own permissions; started straight from the shell, `screenRecording`, `captureWorks` and `accessibility`
+would describe the terminal instead. It writes JSON and exits (`timeout` isn't installed; the `perl alarm`
+stands in). Read:
 - `hingeStatus` / `angle`: a live angle means the hinge sensor works.
 - `screenRecording` and `captureCheck`: `true` and `Ready` mean the fold can capture the desktop.
 - `readiness`: the one-line next step if anything is missing.
