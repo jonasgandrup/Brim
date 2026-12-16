@@ -78,8 +78,10 @@ final class LidEffectService {
     private var captureTask: Task<Void, Never>?
     private var panel: NSPanel?
     private var observers: [NSObjectProtocol] = []
-    /// While the Mac is locked the hinge isn't read at all; the loop waits here until it's unlocked.
-    private var suspended = false { didSet { if !suspended { wakeReader() } } }
+    /// While the Mac is locked or its displays sleep, the hinge isn't read at all; the loop waits here until both end.
+    private var suspended: Bool { locked || displaysAsleep }
+    private var locked = false { didSet { if !suspended { wakeReader() } } }
+    private var displaysAsleep = false { didSet { if !suspended { wakeReader() } } }
     private var resume: CheckedContinuation<Void, Never>?
     private func wakeReader() { resume?.resume(); resume = nil }
     private var captureAttempted = false
@@ -93,7 +95,8 @@ final class LidEffectService {
         generation += 1
         let currentGeneration = generation
         status = String(localized: "Checking hinge sensor…")
-        installObservers()
+        // A sensor that couldn't be opened leaves them in place for the next try; they're installed once.
+        if observers.isEmpty { installObservers() }
         let closing = readerCloseTask
         task = Task { [weak self, reader] in
             await closing?.value
@@ -131,7 +134,7 @@ final class LidEffectService {
     }
     func stop() {
         setupProbeTask?.cancel(); setupProbeTask = nil; captureCheck = .unverified
-        generation += 1; task?.cancel(); task = nil; suspended = false; wakeReader()
+        generation += 1; task?.cancel(); task = nil; locked = false; displaysAsleep = false; wakeReader()
         captureTask?.cancel(); captureTask = nil
         panel?.orderOut(nil); panel = nil; progress = 0; snapshot = nil
         angle = nil; referenceAngle = nil; status = String(localized: "Off"); captureAttempted = false
@@ -265,7 +268,13 @@ final class LidEffectService {
         for name in ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] {
             observers.append(DistributedNotificationCenter.default().addObserver(forName: .init(name), object: nil, queue: .main) { [weak self] note in
                 let locked = note.name.rawValue.hasSuffix("IsLocked")
-                Task { @MainActor in self?.suspended = locked; self?.resetVisuals() }
+                Task { @MainActor in self?.locked = locked; self?.resetVisuals() }
+            })
+        }
+        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification] {
+            observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                let asleep = note.name == NSWorkspace.screensDidSleepNotification
+                Task { @MainActor in self?.displaysAsleep = asleep }
             })
         }
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification] {

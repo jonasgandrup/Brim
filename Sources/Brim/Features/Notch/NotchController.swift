@@ -106,6 +106,9 @@ final class NotchController {
     private var observationGeneration = 0
     private var observingActivity = false
     @ObservationIgnored private var systemUIWasActive = false
+    @ObservationIgnored private var scrubberWasHeld = false
+    /// Hands the keys borrowed for a keyboard session back, even if the island stays open under a resting pointer.
+    @ObservationIgnored var keyRelease: Task<Void, Never>?
     private(set) var preferences: Preferences?
     private(set) var status: SystemStatus?
     private(set) var media: MediaService?
@@ -335,7 +338,7 @@ final class NotchController {
             guard let self else { return }
             self.selectedTab = .timer
             self.haptic(.finish)
-            self.showFeedback("Alarm", symbol: "alarm.fill", tint: .orange)
+            self.showFeedback(String(localized: "Alarm"), symbol: "alarm.fill", tint: .orange)
         }
         countdown.onFinish = { [weak self] in
             guard let self else { return }
@@ -410,8 +413,10 @@ final class NotchController {
                 let locked = note.name.rawValue.hasSuffix("IsLocked")
                 Task { @MainActor in
                     self?.suspended = locked
-                    if locked { self?.setExpanded(false); self?.panel?.orderOut(nil) }
-                    else { self?.updateInteraction(scheduleHover: false); self?.openPendingTool() }
+                    if locked { self?.setExpanded(false) }
+                    // Locked, this also lets go of the pointer sensor and the trackpad.
+                    self?.updateInteraction(scheduleHover: false)
+                    if !locked { self?.openPendingTool() }
                 }
             })
         }
@@ -449,7 +454,8 @@ final class NotchController {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let handled = MainActor.assumeIsolated {
                 if self?.shelf.actions.previewVisible == true { return false }
-                if event.keyCode == 53, self?.expanded == true { self?.setExpanded(false); return true }
+                // Only the island's own: Escape in a Brim dialog (Rename, a save panel) is that dialog's.
+                if event.keyCode == 53, self?.expanded == true, event.window === self?.panel { self?.setExpanded(false); return true }
                 return false
             }
             return handled ? nil : event
@@ -492,11 +498,14 @@ final class NotchController {
                 self.dismissal.update(self.activityKinds)
                 // An activity appearing under a still pointer isn't the pointer coming to rest on it.
                 self.updateInteraction(scheduleHover: false)
-                // Closing Quick Look or a share sheet hands the island back. Anything else that changes (a notice arriving,
-                // a download ticking along) must not cut short an island that was opened on purpose.
+                // Closing Quick Look or a share sheet hands the island back, as does a seek once it lands: both held it
+                // open after the pointer left. Anything else that changes (a notice arriving, a download ticking along)
+                // must not cut short an island that was opened on purpose.
                 let systemUIEnded = self.systemUIWasActive && !self.shelf.systemUIActive
                 self.systemUIWasActive = self.shelf.systemUIActive
-                if systemUIEnded && self.expanded && !self.pointerInside { self.collapseAfterDelay() }
+                let scrubEnded = self.scrubberWasHeld && self.media?.holdingScrubber != true
+                self.scrubberWasHeld = self.media?.holdingScrubber == true
+                if (systemUIEnded || scrubEnded) && self.expanded && !self.pointerInside { self.collapseAfterDelay() }
                 self.observeActivity()
             }
         }
@@ -602,7 +611,8 @@ final class NotchController {
     func stop() {
         screenshots.stop(); calendar.stop(); transfers.stop()
         bluetooth.stop(); moments.stop(); activities.clear()
-        toolOpenTask?.cancel(); toolOpenTask = nil; pendingTool = nil; keys.stop()
+        toolOpenTask?.cancel(); toolOpenTask = nil; pendingTool = nil; keys.stop(); keyRelease?.cancel(); keyRelease = nil
+        if let panelKeyObserver { NotificationCenter.default.removeObserver(panelKeyObserver); self.panelKeyObserver = nil }
         idleHideTask?.cancel(); idleHideTask = nil
         shelf.actions.closePreview()
         systemMenuDepth = 0
@@ -671,7 +681,8 @@ final class NotchController {
         self.panel = panel
         // Clicking into the island (say, the clipboard search field) gives typing back to the panel.
         if let panelKeyObserver { NotificationCenter.default.removeObserver(panelKeyObserver) }
-        panelKeyObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: panel, queue: .main) { [weak self] _ in
+        // Any Brim window taking the keyboard (the island, Quick Look, a Rename dialog) ends a keyboard session.
+        panelKeyObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.keys.stop() }
         }
         let hosting = NSHostingView(rootView: IslandView(controller: self, preferences: preferences, status: status, media: media))

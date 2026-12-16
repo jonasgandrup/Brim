@@ -596,6 +596,18 @@ import Observation
     #expect(event?.relative(at: now) == "in 12 min")
 }
 
+@Test func theMeetingComingUpIsAnnouncedWhileAnotherIsUnderway() {
+    let now = Date(timeIntervalSince1970: 1_000_000)
+    let events: [NextEvent.Candidate] = [
+        (id: "a", title: "Focus", start: now - 3000, end: now + 600, allDay: false, meetingURL: nil),
+        (id: "b", title: "Standup", start: now + 600, end: now + 1800, allDay: false, meetingURL: nil)]
+    #expect(NextEvent.pick(from: events, now: now)?.title == "Focus")
+    let coming = NextEvent.upcoming(from: events, now: now)
+    #expect(coming?.title == "Standup")
+    // Five minutes before the standup, though the block ends later.
+    #expect(abs(NextEvent.nextLook(after: NextEvent.pick(from: events, now: now), upcoming: coming, now: now) - 300.5) < 0.01)
+}
+
 @Test func weekdayAlarmsSkipTheWeekend() throws {
     var calendar = Calendar(identifier: .gregorian); calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
     let friday = try #require(calendar.date(from: DateComponents(year: 2026, month: 10, day: 23, hour: 20)))

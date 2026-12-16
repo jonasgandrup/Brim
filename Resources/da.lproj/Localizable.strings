@@ -541,3 +541,6 @@
 "Window" = "Vindue";
 "Close" = "Luk";
 "Minimize" = "Minimer";
+"Passwords and other private copies aren’t pinned." = "Adgangskoder og andre private kopier fastgøres ikke.";
+"Turn on Files to keep copied files." = "Slå Arkiver til for at gemme kopierede arkiver.";
+"Join the meeting" = "Deltag i mødet";

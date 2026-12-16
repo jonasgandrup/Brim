@@ -6,12 +6,15 @@ struct StopwatchState {
     private(set) var accumulated: TimeInterval = 0
     private(set) var startedAt: TimeInterval?
     private(set) var laps: [TimeInterval] = []
+    /// Only the latest laps are kept; this counts them all.
+    private(set) var lapCount = 0
     var running: Bool { startedAt != nil }
     func value(at now: TimeInterval) -> TimeInterval { accumulated + (startedAt.map { max(0, now - $0) } ?? 0) }
     mutating func start(at now: TimeInterval) { if startedAt == nil { startedAt = now } }
     mutating func pause(at now: TimeInterval) { accumulated = value(at: now); startedAt = nil }
     mutating func lap(at now: TimeInterval) {
         guard running else { return }
+        lapCount += 1
         laps.insert(value(at: now), at: 0); if laps.count > 20 { laps.removeLast() }
     }
     mutating func reset() { self = Self() }
@@ -74,7 +77,7 @@ enum ClockMode: String, CaseIterable {
     private let notificationID = "sense.clock.alarm"
     var active: Bool { stopwatch.running || ringing }
     /// Read when asked; nothing ticks. Views that count up do it themselves from `stopwatchStart`.
-    var label: String { ringing ? "Alarm" : Self.label(stopwatch.value(at: Self.continuousNow)) }
+    var label: String { ringing ? String(localized: "Alarm") : Self.label(stopwatch.value(at: Self.continuousNow)) }
     /// When a running stopwatch would have started had it never paused, for the system's own timer text.
     var stopwatchStart: Date? { stopwatch.running ? Date().addingTimeInterval(-stopwatch.value(at: Self.continuousNow)) : nil }
     static func label(_ seconds: TimeInterval, fractions: Bool = false) -> String {
@@ -86,12 +89,14 @@ enum ClockMode: String, CaseIterable {
         self.defaults = defaults ?? AppEnvironment.defaults
         self.notificationsEnabled = notificationsEnabled ?? AppEnvironment.allowsAlerts
         alarmRepeat = AlarmRepeat(rawValue: self.defaults.string(forKey: "clockAlarmRepeat") ?? "") ?? .once
+        // The time set, as a time of day: the next ring alone can be a snooze, which must not become the series' time.
+        let setTime = (self.defaults.object(forKey: "clockAlarmMinutes") as? Int).flatMap { Calendar.current.date(bySettingHour: $0 / 60 % 24, minute: $0 % 60, second: 0, of: Date()) }
         if let saved = self.defaults.object(forKey: "clockAlarmDate") as? Date, saved > Date() {
-            alarmDate = saved; alarmTime = saved; runAlarmTicker()
+            alarmDate = saved; alarmTime = setTime ?? saved; runAlarmTicker()
         } else if let saved = self.defaults.object(forKey: "clockAlarmDate") as? Date, alarmRepeat != .once,
-                  let next = AlarmSchedule.next(time: saved, after: Date(), repeat: alarmRepeat) {
+                  let next = AlarmSchedule.next(time: setTime ?? saved, after: Date(), repeat: alarmRepeat) {
             // Brim wasn't running when a repeating alarm came due: it carries on with the next one.
-            alarmTime = saved; arm(at: next); notice = nil
+            alarmTime = setTime ?? saved; arm(at: next); notice = nil
         } else { self.defaults.removeObject(forKey: "clockAlarmDate") }
         // Waking up or a changed clock can move the alarm closer: look again at once.
         for (center, name) in [(NSWorkspace.shared.notificationCenter, NSWorkspace.didWakeNotification),
@@ -109,6 +114,8 @@ enum ClockMode: String, CaseIterable {
     func lap() { stopwatch.lap(at: Self.continuousNow) }
     func arm() {
         guard let next = AlarmSchedule.next(time: alarmTime, after: Date(), repeat: alarmRepeat) else { return }
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: alarmTime)
+        defaults.set((parts.hour ?? 0) * 60 + (parts.minute ?? 0), forKey: "clockAlarmMinutes")
         arm(at: next)
     }
     func arm(at date: Date) {
@@ -221,7 +228,7 @@ struct IslandClockView: View {
                                 .buttonStyle(.plain).font(.system(size: 10, weight: .semibold))
                                 .padding(.horizontal, 8).padding(.vertical, 2)
                                 .background(Color.green, in: Capsule()).foregroundStyle(.black)
-                                .help("Join \(link.host ?? "the meeting")")
+                                .help(link.host.map { String(localized: "Join \($0)") } ?? String(localized: "Join the meeting"))
                         }
                     }.font(.system(size: 10)).foregroundStyle(.primary)
                 }
@@ -237,7 +244,7 @@ struct IslandClockView: View {
                             .font(.system(size: 32, weight: .light, design: .rounded)).monospacedDigit().frame(maxWidth: .infinity)
                     }
                     if let lap = clock.stopwatch.laps.first {
-                        Text("Lap \(clock.stopwatch.laps.count) · \(ClockTools.label(lap, fractions: true))")
+                        Text("Lap \(clock.stopwatch.lapCount) · \(ClockTools.label(lap, fractions: true))")
                             .font(.system(size: 10)).foregroundStyle(.secondary).frame(maxWidth: .infinity)
                     }
                     HStack(spacing: 10) {

@@ -134,6 +134,10 @@ struct ClipboardPinStore: Sendable {
         pins.append(ClipboardPin(payload: payload)); message = nil; return true
     }
     @discardableResult func pin(from board: NSPasteboard = .general) -> Bool {
+        // Password managers mark what they copy as concealed or passing; it's never kept.
+        if let types = board.types, types.contains(.init("org.nspasteboard.ConcealedType")) || types.contains(.init("org.nspasteboard.TransientType")) {
+            message = String(localized: "Passwords and other private copies aren’t pinned."); return false
+        }
         if let urls = board.readObjects(forClasses: [NSURL.self]) as? [URL], let url = urls.first(where: { !$0.isFileURL }) { return add(.link(url)) }
         if let image = NSImage(pasteboard: board), let tiff = image.tiffRepresentation,
            let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) { return add(.image(png)) }

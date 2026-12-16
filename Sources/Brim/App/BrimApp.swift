@@ -113,6 +113,7 @@ final class BrimAppModel {
             Task { @MainActor in
                 guard let self else { return }
                 self.permissions.refresh(); self.lid.verifyDesktopCapture(); self.switcher.configure(preferences: self.preferences)
+                self.notch.calendar.recheckAccess()
                 self.loginEnabled = SMAppService.mainApp.status == .enabled
             }
         }
@@ -147,7 +148,7 @@ final class BrimAppModel {
         case .presentation(let enabled): notch.setPresentationMode(enabled ?? !notch.manualPresentation)
         case .message(let text, let symbol): notch.showFeedback(text, symbol: symbol, tint: .white, seconds: 4)
         case .addToShelf(let url):
-            guard islandReady, notch.shelf.add([url]) > 0 else { return }
+            guard islandReady, notch.shows(.files), notch.shelf.add([url]) > 0 else { return }
             notch.openShelfFromMenu()
         case .activity(let id, let title, let symbol, let progress):
             if islandReady { notch.activities.update(id: id, title: title, symbol: symbol, progress: progress) }
@@ -168,7 +169,9 @@ final class BrimAppModel {
             window.title = String(localized: "Brim Settings"); window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
             window.minSize = NSSize(width: 820, height: 600); window.isReleasedWhenClosed = false
             window.contentView = NSHostingView(rootView: SettingsView(model: self))
-            window.setFrameAutosaveName(AppEnvironment.isSmokeTest ? "BrimSmokeSettings" : "SenseSettings"); window.center()
+            let frameName = AppEnvironment.isSmokeTest ? "BrimSmokeSettings" : "SenseSettings"
+            // Where it was left; centred only the first time.
+            window.setFrameAutosaveName(frameName); if !window.setFrameUsingName(frameName) { window.center() }
             settingsWindow = window
         }
         NSApp.activate(); settingsWindow?.makeKeyAndOrderFront(nil)

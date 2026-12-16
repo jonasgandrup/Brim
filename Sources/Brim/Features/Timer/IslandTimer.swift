@@ -331,8 +331,10 @@ struct CountdownText: View {
     let timer: IslandTimer
     var finished = String(localized: "Done")
     var body: some View {
-        if timer.state.phase == .running, let end = timer.state.end, end > Date() {
-            Text(timerInterval: Date()...end, countsDown: true)
+        // One reading of the clock: a second one could land past the end and make an empty range, which traps.
+        let now = Date()
+        if timer.state.phase == .running, let end = timer.state.end, end > now {
+            Text(timerInterval: now...end, countsDown: true)
         } else {
             Text(timer.state.phase == .finished ? finished : timer.label)
         }

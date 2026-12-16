@@ -359,6 +359,24 @@ private func alarmDefaults(saved: Date, repeating: AlarmRepeat) throws -> (UserD
     clock.stop()
 }
 
+@Test @MainActor func aSnoozeLeftWhenBrimQuitDoesNotMoveTheDailyAlarm() throws {
+    let (defaults, suite) = try alarmDefaults(saved: Date().addingTimeInterval(120), repeating: .daily)
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(7 * 60, forKey: "clockAlarmMinutes")
+    let clock = ClockTools(defaults: defaults, notificationsEnabled: false)
+    let parts = Calendar.current.dateComponents([.hour, .minute], from: clock.alarmTime)
+    #expect(parts.hour == 7 && parts.minute == 0)
+    #expect(clock.alarmDate == defaults.object(forKey: "clockAlarmDate") as? Date)
+    clock.cancelAlarm(); clock.stop()
+}
+
+@Test func stopwatchLapsKeepCountingPastTheOnesKept() {
+    var stopwatch = StopwatchState()
+    stopwatch.start(at: 0)
+    for second in 1...25 { stopwatch.lap(at: TimeInterval(second)) }
+    #expect(stopwatch.lapCount == 25); #expect(stopwatch.laps.count == 20); #expect(stopwatch.laps.first == 25)
+}
+
 @Test @MainActor func aRepeatingAlarmStaysOnRecordWhileItRings() throws {
     let date = Date().addingTimeInterval(3600)
     let (defaults, suite) = try alarmDefaults(saved: date, repeating: .daily)

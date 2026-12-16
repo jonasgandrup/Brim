@@ -195,7 +195,7 @@ final class WindowSwitcher {
     }
     var onVisibilityChanged: (Bool) -> Void = { _ in }
     var selected = 0
-    var visible = false { didSet { syncKeyTap() } }
+    var visible = false { didSet { syncKeyTap(); syncClickWatch() } }
     var status = String(localized: "Off")
     private var panel: NSPanel?
     @ObservationIgnored private var keyTap: SwitcherKeyTap?
@@ -217,6 +217,15 @@ final class WindowSwitcher {
     }
     /// The tap reads only these two things, so it can let every other key through on its own.
     private func syncKeyTap() { keyTap?.update(engaged: visible || searching || awaitingPresentation || swallowedTab, modifier: modifier) }
+    /// A click in another app puts the switcher away. Searching outlives the modifier, and would hold every key.
+    @ObservationIgnored private var clickWatch: Any?
+    private func syncClickWatch() {
+        if visible, clickWatch == nil {
+            clickWatch = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+                MainActor.assumeIsolated { self?.dismiss(activate: false) }
+            }
+        } else if !visible, let watch = clickWatch { NSEvent.removeMonitor(watch); clickWatch = nil }
+    }
     func configure(preferences: Preferences) {
         self.preferences = preferences
         guard preferences.switcherEnabled else { stop(); status = String(localized: "Off"); return }
@@ -280,7 +289,7 @@ final class WindowSwitcher {
             switch code {
             case 44, 3: searching = true; query = ""; selected = 0; return true   // "/" or F
             case 12: closeSelected(app: true); return true                          // Q quits the app
-            case 13: closeSelected(app: false); return true                         // W closes the window
+            case 13: Task { @MainActor in self.closeSelected(app: false) }; return true // W closes the window
             case 4: hideSelectedApp(); return true                                  // H hides the app
             default: break
             }
@@ -323,6 +332,7 @@ final class WindowSwitcher {
             windows.removeAll { $0.app.processIdentifier == target.app.processIdentifier }
         } else {
             var value: CFTypeRef?
+            AXUIElementSetMessagingTimeout(target.element, 0.25)
             if AXUIElementCopyAttributeValue(target.element, kAXCloseButtonAttribute as CFString, &value) == .success,
                let value, CFGetTypeID(value) == AXUIElementGetTypeID() {
                 AXUIElementPerformAction(unsafeDowncast(value, to: AXUIElement.self), kAXPressAction as CFString)
@@ -484,20 +494,23 @@ final class WindowSwitcher {
         let target = activate && list.indices.contains(selected) ? list[selected] : nil
         query = ""; searching = false
         visible = false; onVisibilityChanged(false); panel?.orderOut(nil); panel = nil; captureTask?.cancel(); windows.removeAll()
-        if let target { bringForward(target) }
+        // Return arrives inside the key tap, where Accessibility calls would hold every key on the Mac.
+        if let target { Task { @MainActor in self.bringForward(target) } }
     }
     /// Since macOS 14 an app in the background can have `activate()` declined, so the app is also asked to come
     /// forward through Accessibility. It can then put its own last window on top, so that's checked once it settles.
     private func bringForward(_ target: SwitcherWindow) {
         let element = target.element
         let app = target.app
+        let application = AXUIElementCreateApplication(app.processIdentifier)
+        // A hung app answers nothing: wait briefly, not the six-second default, as this runs on the main thread.
+        AXUIElementSetMessagingTimeout(element, 0.25); AXUIElementSetMessagingTimeout(application, 0.25)
         func raise() {
             AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
             AXUIElementPerformAction(element, kAXRaiseAction as CFString)
         }
         if app.isHidden { app.unhide() }
         if target.minimized { AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) }
-        let application = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetAttributeValue(application, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
         raise()
         app.activate()

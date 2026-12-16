@@ -23,10 +23,15 @@ struct NextEvent: Equatable, Sendable {
         events.filter { !$0.allDay && $0.end > now }.sorted { $0.start < $1.start }.first
             .map { NextEvent(id: $0.id, title: $0.title, start: $0.start, end: $0.end, meetingURL: $0.meetingURL) }
     }
-    /// Between calendar edits only the clock moves things on: look again five minutes before the event, when it ends,
-    /// and hourly as the next day's window moves forward.
-    static func nextLook(after event: NextEvent?, now: Date) -> TimeInterval {
-        let moments = [event?.start.addingTimeInterval(-300), event?.end, now.addingTimeInterval(3600)].compactMap { $0 }
+    /// The first timed event still to start: the one to announce, even while another (the one shown) is under way.
+    static func upcoming(from events: [Candidate], now: Date) -> NextEvent? {
+        events.filter { !$0.allDay && $0.start > now }.sorted { $0.start < $1.start }.first
+            .map { NextEvent(id: $0.id, title: $0.title, start: $0.start, end: $0.end, meetingURL: $0.meetingURL) }
+    }
+    /// Between calendar edits only the clock moves things on: look again five minutes before the event (or the one
+    /// coming up after it), when it ends, and hourly as the next day's window moves forward.
+    static func nextLook(after event: NextEvent?, upcoming: NextEvent? = nil, now: Date) -> TimeInterval {
+        let moments = [event?.start.addingTimeInterval(-300), upcoming?.start.addingTimeInterval(-300), event?.end, now.addingTimeInterval(3600)].compactMap { $0 }
         return (moments.filter { $0 > now }.min() ?? now.addingTimeInterval(3600)).timeIntervalSince(now) + 0.5
     }
 }
@@ -97,20 +102,36 @@ enum MeetingLink {
         guard let store, access == .granted else { return }
         let now = Date()
         let predicate = store.predicateForEvents(withStart: now, end: now.addingTimeInterval(86_400), calendars: nil)
-        let events: [NextEvent.Candidate] = store.events(matching: predicate).map {
-            (id: $0.eventIdentifier ?? UUID().uuidString, title: $0.title ?? String(localized: "Event"), start: $0.startDate ?? now, end: $0.endDate ?? now,
-             allDay: $0.isAllDay, meetingURL: MeetingLink.find(url: $0.url, location: $0.location, notes: $0.notes))
+        var sources: [String: EKEvent] = [:]
+        let events = store.events(matching: predicate).map { (event: EKEvent) -> NextEvent.Candidate in
+            let id = event.eventIdentifier ?? UUID().uuidString, start = event.startDate ?? now
+            sources["\(id)@\(start.timeIntervalSinceReferenceDate)"] = event
+            return (id: id, title: event.title ?? String(localized: "Event"), start: start, end: event.endDate ?? now, allDay: event.isAllDay, meetingURL: nil)
         }
-        let pick = NextEvent.pick(from: events, now: now)
+        // Only an event that's shown or announced is searched for a call link: there can be many, with long notes.
+        func linked(_ event: NextEvent?) -> NextEvent? {
+            guard var event, let source = sources["\(event.id)@\(event.start.timeIntervalSinceReferenceDate)"] else { return event }
+            event.meetingURL = MeetingLink.find(url: source.url, location: source.location, notes: source.notes)
+            return event
+        }
+        let pick = linked(NextEvent.pick(from: events, now: now))
+        // Back to back, or one inside a longer block: the meeting coming up is announced while the other is under way.
+        let coming = NextEvent.upcoming(from: events, now: now)
+        let soon = coming?.occurrenceKey == pick?.occurrenceKey ? pick : linked(coming)
         if pick != next { next = pick }
-        announceIfSoon(pick, at: now)
-        let wait = NextEvent.nextLook(after: pick, now: now)
+        announceIfSoon(soon, at: now)
+        let wait = NextEvent.nextLook(after: pick, upcoming: soon, now: now)
         lookTask?.cancel()
         lookTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(wait))
             guard !Task.isCancelled else { return }
             self?.refresh()
         }
+    }
+    /// Access turned on in System Settings after it was refused is picked up when Brim comes forward again.
+    func recheckAccess() {
+        guard access == .denied, EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return }
+        stop(); start()
     }
     /// Tells the island once per occurrence, five minutes ahead.
     func announceIfSoon(_ event: NextEvent?, at now: Date) {

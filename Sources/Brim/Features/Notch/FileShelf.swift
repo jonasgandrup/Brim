@@ -162,7 +162,7 @@ struct FileShelfView: View {
                     .disabled(shelf.availableSelection.isEmpty || shelf.compressing)
                     .help("Actions for selected files").accessibilityLabel("File actions")
                 Button { shelf.actions.preview() } label: { Image(systemName: "eye").frame(width: 20, height: 20) }
-                    .help("Quick Look · Space").disabled(shelf.files.isEmpty)
+                    .help("Quick Look · Space").accessibilityLabel("Quick Look").disabled(shelf.files.isEmpty)
                 FileShareButton(shelf: shelf).frame(width: 20, height: 20)
                 Button("Clear") { shelf.clear() }.disabled(shelf.compressing)
             } }

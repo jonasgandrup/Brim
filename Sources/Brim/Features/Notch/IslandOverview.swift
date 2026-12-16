@@ -64,7 +64,7 @@ struct IslandOverview: View {
                                 .buttonStyle(.plain).font(.system(size: 11, weight: .semibold))
                                 .padding(.horizontal, 9).padding(.vertical, 2)
                                 .background(Color.green, in: Capsule()).foregroundStyle(.black)
-                                .help("Join \(link.host ?? "the meeting")")
+                                .help(link.host.map { String(localized: "Join \($0)") } ?? String(localized: "Join the meeting"))
                         }
                     }.font(.system(size: 12))
                 }

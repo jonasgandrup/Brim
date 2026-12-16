@@ -16,7 +16,8 @@ extension NotchController {
             dragStartChangeCount = NSPasteboard(name: .drag).changeCount
             // With nothing on screen the panel lets clicks through, so a click on the bare notch is noticed here.
             if presentation == .hidden, containsPointer(NSEvent.mouseLocation) { openInContext() }
-        case .leftMouseDragged: startDragPolling()
+        // Only a shelf can take a file: with Files off, a drag in another app costs nothing.
+        case .leftMouseDragged: if shows(.files) { startDragPolling() }
         case .leftMouseUp: endFileDrag()
         default: break
         }
@@ -109,8 +110,19 @@ extension NotchController {
     }
     // MARK: Keyboard
     func startKeyboardSession() {
-        collapseAfterDelay(seconds: 8)
         keys.start { [weak self] key in self?.receive(key) }
+        extendKeyboardSession()
+    }
+    /// The arrows keep a session going; Return and Space only play or pause. Typing on in another app, the island
+    /// closes and hands its keys back 8 seconds after the last arrow, never later.
+    private func extendKeyboardSession() {
+        collapseAfterDelay(seconds: 8)
+        keyRelease?.cancel()
+        keyRelease = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled else { return }
+            self?.keys.stop()
+        }
     }
     func receive(_ key: IslandKeys.Key) {
         guard expanded else { keys.stop(); return }
@@ -120,10 +132,10 @@ extension NotchController {
             let tabs = visibleTabs
             let index = tabs.firstIndex(of: selectedTab) ?? 0
             selectedTab = tabs[(index + (key == .right ? 1 : tabs.count - 1)) % tabs.count]
+            extendKeyboardSession()
         case .return, .space:
             if displayedTab == .music, media?.source != nil { media?.command("playpause") }
         }
-        collapseAfterDelay(seconds: 8)
     }
     func openTimerFromMenu() { selectedTab = .timer; openFromMenu() }
     func openTransfersFromMenu() { selectedTab = .transfers; openFromMenu() }
@@ -150,10 +162,18 @@ extension NotchController {
         clock.mode = .focus; selectedTab = .timer
         showHUD(.init(symbol: "brain.head.profile", tint: .red, label: String(localized: "Focus started")))
     }
+    /// A section that's off takes nothing in, from a link or a script either: it would keep what nobody can see.
     func pinClipboard() {
         if let urls = NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+            guard shows(.files) else {
+                guard shows(.clipboard) else { return }
+                clipboard.message = String(localized: "Turn on Files to keep copied files."); selectedTab = .clipboard; openFromMenu(); return
+            }
             shelf.add(urls); selectedTab = .files
-        } else { clipboard.pin(); selectedTab = .clipboard }
+        } else {
+            guard shows(.clipboard) else { return }
+            clipboard.pin(); selectedTab = .clipboard
+        }
         openFromMenu()
     }
     func configureShelfPersistence(_ keep: Bool) {
