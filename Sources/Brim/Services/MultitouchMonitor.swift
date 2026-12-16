@@ -73,6 +73,16 @@ private final class ContactDelivery: @unchecked Sendable {
     func installGestures(fingers: Int, _ handler: (@Sendable (Bool) -> Void)?) {
         lock.withLock { gestureHandler = handler; latch = GestureContactLatch(fingers: fingers) }
     }
+    /// The devices were reopened: one holding a gesture may be gone and never report its fingers lifting, so the
+    /// gesture ends here instead of keeping the island tucked away.
+    func releaseGestures() {
+        let change: (@Sendable (Bool) -> Void)? = lock.withLock {
+            let held = latch.active
+            latch = GestureContactLatch(fingers: latch.fingers)
+            return held ? gestureHandler : nil
+        }
+        change?(false)
+    }
     func installForce(device: UInt?, _ handler: (@Sendable (NativeForceSample) -> Void)?) {
         lock.withLock { forceDevice = device; forceHandler = handler; lastForceTime = 0 }
     }
@@ -167,7 +177,7 @@ private func performOnMain(_ block: @escaping @Sendable @MainActor () -> Void) {
         guard gesturesListening || forceListening, let framework, let pointer = dlsym(framework, "MTDeviceCreateList") else { return }
         let count = (unsafeBitCast(pointer, to: DeviceListFunction.self)()?.takeRetainedValue()).map { CFArrayGetCount($0) } ?? 0
         guard count != devices.count else { return }
-        closeDevices(); openDevices(); installForce()
+        closeDevices(); openDevices(); installForce(); ContactDelivery.shared.releaseGestures()
     }
     private func openDevices() {
         guard deviceList == nil else { return }

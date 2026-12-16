@@ -92,8 +92,12 @@ extension NotchController {
         guard preferences?.notchEnabled == true, preferences?.screenshotShelf == true, shows(.files) else { return }
         shelf.add([url]); shelf.select([url.standardizedFileURL])
         selectedTab = .files
-        haptic(.land)
-        showFeedback(String(localized: "Screenshot"), symbol: "camera.viewfinder", image: ScreenshotWatcher.thumbnail(for: url), url: url, seconds: 4)
+        Task { [weak self] in
+            let image = await ScreenshotWatcher.thumbnail(for: url)
+            guard let self else { return }
+            self.haptic(.land)
+            self.showFeedback(String(localized: "Screenshot"), symbol: "camera.viewfinder", image: image, url: url, seconds: 4)
+        }
     }
     // MARK: Feedback presentation
 

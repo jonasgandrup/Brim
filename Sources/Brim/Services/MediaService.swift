@@ -222,18 +222,15 @@ final class MediaService {
         let chosen = pinnedPlayer
         updateTask = Task { [weak self] in
             guard let self else { return }
-            // A read that's been called off (a click, another player chosen, Now Playing turned off) stops at each step,
-            // rather than reading on, and asking players directly, for an answer nobody will use.
-            func current() -> Bool { !Task.isCancelled && self.generation == currentGeneration && self.selectionRevision == selection }
             if ProcessInfo.processInfo.systemUptime - self.discoveryTime >= 5 { await self.refreshPlayers() }
-            guard current() else { return }
+            guard self.stillWanted(currentGeneration, selection) else { return }
             let selected = chosen.flatMap { choice in self.players.first { $0.source == choice.source } ?? choice }
             var system = if let selected { await self.playerReader(selected) } else { await self.snapshotReader() }
-            guard current() else { return }
+            guard self.stillWanted(currentGeneration, selection) else { return }
             if selected == nil, let main = system, main.changing != true {
                 system = await self.chooser.choose(main: main, players: self.players, isBrowser: self.isBrowser, read: self.playerReader)
             }
-            guard current() else { return }
+            guard self.stillWanted(currentGeneration, selection) else { return }
             // A player just chosen shows what it has straight away, even nothing.
             let switching = self.selectionLoading
             self.selectionLoading = false
@@ -260,7 +257,7 @@ final class MediaService {
             }
             let known = self.artwork == nil ? nil : self.source.map { (source: $0, title: self.title) }
             let native = await PlayerAutomation.snapshot(runningPlayers: PlayerAutomation.runningPlayers(), coverAlreadyHeld: known)
-            guard current() else { return }
+            guard self.stillWanted(currentGeneration, selection) else { return }
             self.refreshing = false
             guard let native else {
                 guard !self.bridgesGap() else { return }
@@ -276,6 +273,12 @@ final class MediaService {
             if let image = native.artwork.flatMap(MediaCover.image) { self.artwork = image } else if !sameTrack { self.artwork = nil }
             self.message = nil
         }
+    }
+    /// A read that's been called off (a click, another player chosen, Now Playing turned off) stops at each step,
+    /// rather than reading on, and asking players directly, for an answer nobody will use.
+    private func stillWanted(_ readGeneration: Int, _ readSelection: Int) -> Bool {
+        guard !Task.isCancelled, generation == readGeneration, selectionRevision == readSelection else { return false }
+        return true
     }
     // MARK: What the island shows
 

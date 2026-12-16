@@ -139,8 +139,11 @@ struct ClipboardPinStore: Sendable {
             message = String(localized: "Passwords and other private copies aren’t pinned."); return false
         }
         if let urls = board.readObjects(forClasses: [NSURL.self]) as? [URL], let url = urls.first(where: { !$0.isFileURL }) { return add(.link(url)) }
-        if let image = NSImage(pasteboard: board), let tiff = image.tiffRepresentation,
-           let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) { return add(.image(png)) }
+        // Text copied from Pages or Word comes with a PDF picture of itself: that's text, unless a real image came too.
+        let image = board.availableType(from: [.png, .tiff]) != nil || board.string(forType: .string) == nil
+        if image, let png = board.data(forType: .png) ?? NSImage(pasteboard: board)?.tiffRepresentation.flatMap({ NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }) {
+            return add(.image(png))
+        }
         if let text = board.string(forType: .string) {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if let url = URL(string: trimmed), Self.isSupportedLink(url) { return add(.link(url)) }

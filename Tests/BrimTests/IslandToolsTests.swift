@@ -4,14 +4,17 @@ import Testing
 import UniformTypeIdentifiers
 @testable import Brim
 
-/// Runs scripts/brim against a stand-in for `open`, and reads back the links it would have sent to the app.
-private func runBrimCommand(_ arguments: [String]) throws -> (status: Int32, links: [String]) {
+/// Runs scripts/brim against stand-ins for `open` and `pgrep`, and reads back the links it would have sent to the app.
+private func runBrimCommand(_ arguments: [String], brimRunning: Bool = true) throws -> (status: Int32, links: [String]) {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("brim-cli-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
     let log = folder.appendingPathComponent("links"), stub = folder.appendingPathComponent("open")
     try "#!/bin/sh\nprintf '%s %s\\n' \"$1\" \"$2\" >> \"\(log.path)\"\n".write(to: stub, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
+    let running = folder.appendingPathComponent("pgrep")
+    try "#!/bin/sh\nexit \(brimRunning ? 0 : 1)\n".write(to: running, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: running.path)
     let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("scripts/brim")
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/bin/bash")
@@ -26,6 +29,9 @@ private func runBrimCommand(_ arguments: [String]) throws -> (status: Int32, lin
 }
 
 @Test func brimRunShowsACommandAndKeepsItsExitCode() throws {
+    // Brim isn't running: the command runs all the same, and no link starts the app.
+    let alone = try runBrimCommand(["run", "/usr/bin/true"], brimRunning: false)
+    #expect(alone.status == 0 && alone.links.isEmpty)
     let done = try runBrimCommand(["run", "/usr/bin/true"])
     #expect(done.status == 0 && done.links.count == 2)
     let start = try #require(URL(string: done.links[0])), end = try #require(URL(string: done.links[1]))
@@ -111,6 +117,25 @@ private func runBrimCommand(_ arguments: [String]) throws -> (status: Int32, lin
     try await Task.sleep(for: .milliseconds(300))
     #expect(finishes == 1)
     #expect(!timer.active)
+}
+
+@Test @MainActor func copiedTextIsPinnedAsTextAndPasswordsNotAtAll() throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let shelf = ClipboardShelf()
+    // Pages and Word add a PDF picture of the text: it's still text.
+    let label = NSTextField(labelWithString: "A paragraph")
+    label.frame = NSRect(x: 0, y: 0, width: 120, height: 20)
+    board.declareTypes([.string, .pdf], owner: nil)
+    board.setString("A paragraph", forType: .string)
+    board.setData(label.dataWithPDF(inside: label.bounds), forType: .pdf)
+    #expect(shelf.pin(from: board))
+    #expect(shelf.pins.last?.payload == .text("A paragraph"))
+    let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+    board.declareTypes([.string, concealed], owner: nil)
+    board.setString("hunter2", forType: .string); board.setString("", forType: concealed)
+    #expect(!shelf.pin(from: board))
+    #expect(shelf.pins.count == 1)
 }
 
 @Test @MainActor func clipboardRoundTripsOnlyExplicitlyPinnedItems() throws {

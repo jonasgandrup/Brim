@@ -49,13 +49,20 @@ import ImageIO
         }
     }
 
-    /// A small preview without decoding the full-resolution screenshot.
-    static func thumbnail(for url: URL, maxPixels: Int = 320) -> NSImage? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                                        kCGImageSourceCreateThumbnailWithTransform: true,
-                                        kCGImageSourceThumbnailMaxPixelSize: maxPixels]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+    /// A small preview. A PNG carries none of its own, so the whole screenshot is decoded for it: that's done off the
+    /// main thread, so the island doesn't stall as it opens.
+    static func thumbnail(for url: URL, maxPixels: Int = 320) async -> NSImage? {
+        let made = await Task.detached(priority: .userInitiated) { () -> ScreenshotThumbnail? in
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                            kCGImageSourceCreateThumbnailWithTransform: true,
+                                            kCGImageSourceThumbnailMaxPixelSize: maxPixels]
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map(ScreenshotThumbnail.init)
+        }.value
+        guard let image = made?.image else { return nil }
         return NSImage(cgImage: image, size: NSSize(width: image.width / 2, height: image.height / 2))
     }
 }
+
+/// A finished CGImage is immutable, so handing it back from the decoding thread is safe.
+private struct ScreenshotThumbnail: @unchecked Sendable { let image: CGImage }

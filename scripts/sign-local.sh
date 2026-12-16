@@ -47,12 +47,19 @@ identity="$(/usr/bin/openssl x509 -in "$signing_directory/certificate.pem" -noou
 # securityd must see a custom keychain in the search list even when codesign
 # receives --keychain. Restore the exact prior list on both success and failure.
 python3 - "$app" "$keychain" "$identity" <<'PY_SIGN'
+import os
 import shlex
+import signal
 import subprocess
 import sys
 app, keychain, identity = sys.argv[1:]
 security = "/usr/bin/security"
-previous = shlex.split(subprocess.check_output([security, "list-keychains", "-d", "user"], text=True))
+# A run cut short before (a closed terminal) may have left this keychain listed: it's never part of what's restored.
+previous = [path for path in shlex.split(subprocess.check_output([security, "list-keychains", "-d", "user"], text=True))
+            if os.path.realpath(path) != os.path.realpath(keychain)]
+# Closing the terminal or a kill would otherwise skip the restore below.
+def leave(number, frame): raise SystemExit(128 + number)
+for number in (signal.SIGHUP, signal.SIGTERM): signal.signal(number, leave)
 try:
     subprocess.run([security, "list-keychains", "-d", "user", "-s", *previous, keychain], check=True)
     subprocess.run(["/usr/bin/codesign", "--force", "--timestamp=none", "--keychain", keychain,
