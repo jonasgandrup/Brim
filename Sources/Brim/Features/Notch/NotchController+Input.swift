@@ -186,8 +186,7 @@ extension NotchController {
         }
         // Clipboard pins follow the same switch; turning it off deletes the saved copies.
         if keep, clipboard.persistence == nil, let store = ClipboardPinStore.standard {
-            clipboard.restore(from: store)
-            clipboard.persistence = store
+            if clipboard.restore(from: store) { clipboard.persistence = store }
         } else if !keep, clipboard.persistence != nil {
             clipboard.persistence = nil
         }

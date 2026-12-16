@@ -16,6 +16,13 @@ extension FileShelfActions: NSSharingServiceDelegate {
         airDropService = service; service.delegate = self; shelf.systemUIActive = true
         transfers?.beginAirDropSend(count: urls.count)
         NSApp.activate(); service.perform(withItems: urls)
+        // macOS reports completion or failure; this only keeps a lost callback from holding the island open
+        // and AirDrop unusable for good.
+        let identity = ObjectIdentifier(service)
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(900))
+            self?.finishAirDrop(identity: identity, message: nil, cancelled: true)
+        }
     }
     nonisolated func sharingService(_ sharingService: NSSharingService, didShareItems items: [Any]) {
         let identity = ObjectIdentifier(sharingService)
@@ -163,14 +170,13 @@ enum ShelfImageTools {
         CGImageDestinationAddImage(target, image, options as CFDictionary)
         guard CGImageDestinationFinalize(target) else { throw Failure.writeFailed }
     }
+    /// Conversion keeps the image's own look (orientation baked in) without carrying metadata blocks along.
     static func convert(_ url: URL, to type: UTType) throws -> URL {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), let image = cleanImageKeepingMetadata(source) else { throw Failure.unreadable }
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), let image = cleanImage(from: source) else { throw Failure.unreadable }
         let output = uniqueURL(for: url, suffix: "", ext: type.preferredFilenameExtension ?? "img")
         try write(image, as: type, to: output, quality: type == .png ? nil : 0.9)
         return output
     }
-    /// Conversion keeps the image's own look (orientation baked in) without carrying metadata blocks along.
-    private static func cleanImageKeepingMetadata(_ source: CGImageSource) -> CGImage? { cleanImage(from: source) }
     static let resizeOptions = [640, 1280, 1920, 2560]
     /// Scales so the longest side fits, never enlarging. Orientation is baked in and metadata dropped, as with conversion.
     static func targetSize(width: Int, height: Int, longestSide: Int? = nil, scale: Double? = nil) -> (width: Int, height: Int)? {
@@ -291,9 +297,12 @@ extension FileShelfActions {
         alert.window.initialFirstResponder = field
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, !name.contains("/"), !name.contains(":"), name != source.lastPathComponent else { return }
+        guard !name.isEmpty, name != source.lastPathComponent else { return }
+        guard !name.contains("/"), !name.contains(":") else { shelf.message = String(localized: "A name can’t contain “/” or “:”."); return }
         let target = source.deletingLastPathComponent().appendingPathComponent(name)
-        guard !FileManager.default.fileExists(atPath: target.path) else { shelf.message = String(localized: "A file with that name already exists."); return }
+        // Changing only the case finds the file itself on a case-insensitive disk; that isn't a clash.
+        let sameFile = name.lowercased() == source.lastPathComponent.lowercased()
+        guard sameFile || !FileManager.default.fileExists(atPath: target.path) else { shelf.message = String(localized: "A file with that name already exists."); return }
         do {
             try FileManager.default.moveItem(at: source, to: target)
             shelf.replace(source, with: target)

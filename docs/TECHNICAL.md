@@ -15,7 +15,7 @@ A native SwiftUI + AppKit menu-bar utility, built with Swift Package Manager. No
 open dist/Brim.app
 ```
 
-Requires Swift 6.4 and macOS 14 or later (developed for Apple Silicon and macOS 26+). Install the tools with `xcode-select --install` if Swift is unavailable. The installed SDK must be compatible with the installed Swift compiler. Caches are placed under `.build` so restricted workspaces do not need writes to the global module cache. Scripts use SwiftPM’s native build system and disable the nested package sandbox; this does not change macOS privacy permissions.
+Building needs Swift 6.2 or later with the macOS 26 SDK (Xcode 26 or its Command Line Tools); the app runs on macOS 14 or later (developed for Apple Silicon and macOS 26+). Install the tools with `xcode-select --install` if Swift is unavailable. The installed SDK must be compatible with the installed Swift compiler. Caches are placed under `.build` so restricted workspaces do not need writes to the global module cache. Scripts use SwiftPM’s native build system and disable the nested package sandbox; this does not change macOS privacy permissions.
 
 The app lives at `dist/Brim.app`. A persistent island icon in the top-right menu bar opens the island, Settings, the scale, Lock Mac, and Quit. This AppKit status item stays present independently of Settings windows. Hold Command and drag the icon to reposition it like other macOS menu-bar apps. Closing Settings leaves Brim running. Reopening the app opens Settings. VS Code build/test tasks are included.
 

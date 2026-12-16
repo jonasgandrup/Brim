@@ -15,4 +15,5 @@ fi
 if [[ -f "$testing_plugin" ]]; then
   test_options+=(-Xswiftc -load-plugin-library -Xswiftc "$testing_plugin")
 fi
-swift test --disable-sandbox --build-system native --cache-path "$PWD/.build/spm-cache" --manifest-cache local "${test_options[@]}"
+# Written so an empty list is fine under set -u in macOS's bash 3.2.
+swift test --disable-sandbox --build-system native --cache-path "$PWD/.build/spm-cache" --manifest-cache local ${test_options[@]+"${test_options[@]}"}

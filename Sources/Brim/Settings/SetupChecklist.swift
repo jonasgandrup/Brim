@@ -33,7 +33,7 @@ extension BrimAppModel {
             actionTitle: permissions.screenRecording ? nil : (waitingForRestart ? String(localized: "Restart Brim") : String(localized: "Allow…")),
             action: { [weak self] in
                 guard let self else { return }
-                if waitingForRestart { self.restartForLidSetup() } else { self.permissions.requestScreenRecording() }
+                if waitingForRestart { self.restartForScreenRecording(returningTo: self.page) } else { self.permissions.requestScreenRecording() }
             }))
 
         if preferences.lidEffectEnabled {
@@ -54,7 +54,9 @@ extension BrimAppModel {
             let blocked = toolShortcuts.unavailable
             items.append(SetupItem(id: "shortcuts", title: String(localized: "Keyboard Shortcuts"), state: blocked.isEmpty ? .ready : .attention,
                 detail: blocked.isEmpty ? String(localized: "All island shortcuts are registered.") : String(localized: "Taken by another app: \(blocked.joined(separator: ", ")). Pick other modifiers in Island settings."),
-                actionTitle: blocked.isEmpty ? nil : String(localized: "Change…"), action: { [weak self] in self?.openSettings(page: .notch) }))
+                actionTitle: blocked.isEmpty ? nil : String(localized: "Change…"), action: { [weak self] in
+                    self?.openSettings(page: .notch); self?.islandSection = .keyboard
+                }))
         }
         if preferences.notchEnabled && preferences.liveTransfers {
             let problem = notch.transfers.accessProblem

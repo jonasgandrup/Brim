@@ -46,7 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
-        if AppEnvironment.opensLidSetup { model.openSettings(page: .labs) }
+        if let page = AppEnvironment.reopensSettingsPage.flatMap(SettingsPage.init(rawValue:)) { model.openSettings(page: page) }
         else if !UserDefaults.standard.bool(forKey: "hasLaunched") || AppEnvironment.opensSettings || AppEnvironment.isSmokeTest {
             let firstLaunch = !UserDefaults.standard.bool(forKey: "hasLaunched") && !AppEnvironment.isSmokeTest
             if !AppEnvironment.isSmokeTest { UserDefaults.standard.set(true, forKey: "hasLaunched") }
@@ -114,7 +114,7 @@ final class BrimAppModel {
                 guard let self else { return }
                 self.permissions.refresh(); self.lid.verifyDesktopCapture(); self.switcher.configure(preferences: self.preferences)
                 self.notch.calendar.recheckAccess()
-                self.loginEnabled = SMAppService.mainApp.status == .enabled
+                self.refreshLogin()
             }
         }
     }
@@ -145,7 +145,7 @@ final class BrimAppModel {
         case .cancelTimer: notch.countdown.cancel()
         case .startFocus: if islandReady { notch.startFocus() }
         case .pinClipboard: if islandReady { notch.pinClipboard() }
-        case .presentation(let enabled): notch.setPresentationMode(enabled ?? !notch.manualPresentation)
+        case .presentation(let enabled): if islandReady { notch.setPresentationMode(enabled ?? !notch.manualPresentation) }
         case .message(let text, let symbol): notch.showFeedback(text, symbol: symbol, tint: .white, seconds: 4)
         case .addToShelf(let url):
             guard islandReady, notch.shows(.files), notch.shelf.add([url]) > 0 else { return }
@@ -188,20 +188,26 @@ final class BrimAppModel {
         scale.start()
         NSApp.activate(); scaleWindow?.makeKeyAndOrderFront(nil)
     }
-    func restartForLidSetup() {
+    /// Screen Recording only takes effect in a new process; Brim reopens Settings on the page that asked.
+    func restartForScreenRecording(returningTo page: SettingsPage) {
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", "for attempt in 1 2 3 4 5 6 7 8 9 10; do /bin/kill -0 \"$1\" 2>/dev/null || exec /usr/bin/open -n \"$2\" --args --lid-setup; /bin/sleep 0.2; done", "brim-relaunch", String(ProcessInfo.processInfo.processIdentifier), Bundle.main.bundleURL.path]
+        process.arguments = ["-c", "for attempt in 1 2 3 4 5 6 7 8 9 10; do /bin/kill -0 \"$1\" 2>/dev/null || exec /usr/bin/open -n \"$2\" --args --reopen-settings \"$3\"; /bin/sleep 0.2; done", "brim-relaunch", String(ProcessInfo.processInfo.processIdentifier), Bundle.main.bundleURL.path, page.rawValue]
         do { try process.run(); NSApp.terminate(nil) }
         catch { lid.captureMessage = String(localized: "Couldn’t restart Brim. Quit from the menu bar and reopen it.") }
     }
     func setLogin(_ enabled: Bool) {
         do {
             if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-            loginEnabled = SMAppService.mainApp.status == .enabled
-            loginMessage = SMAppService.mainApp.status == .requiresApproval ? String(localized: "Approve Brim in System Settings → General → Login Items.") : nil
+            refreshLogin()
             if SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
-        } catch { loginEnabled = SMAppService.mainApp.status == .enabled; loginMessage = error.localizedDescription }
+        } catch { refreshLogin(error: error.localizedDescription) }
+    }
+    /// Read back on every return to Brim too, so approving in System Settings clears the note asking for it.
+    private func refreshLogin(error: String? = nil) {
+        let status = SMAppService.mainApp.status
+        loginEnabled = status == .enabled
+        loginMessage = error ?? (status == .requiresApproval ? String(localized: "Approve Brim in System Settings → General → Login Items.") : nil)
     }
 }

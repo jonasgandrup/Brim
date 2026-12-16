@@ -37,7 +37,9 @@ struct ClipboardPin: Identifiable, Equatable {
 struct ClipboardPinStore: Sendable {
     let directory: URL
     static var standard: ClipboardPinStore? {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        // The smoke test renders and clears pins; it never sees or touches the real ones.
+        guard !AppEnvironment.isSmokeTest else { return nil }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             // Still under the app's old name, so pins saved before the rename stay where they are.
             .map { ClipboardPinStore(directory: $0.appendingPathComponent("Sense/Clipboard Pins", isDirectory: true)) }
     }
@@ -67,8 +69,10 @@ struct ClipboardPinStore: Sendable {
             try? manager.removeItem(at: directory.appendingPathComponent(name))
         }
     }
-    func load() -> [ClipboardPin] {
-        guard let data = try? Data(contentsOf: index), let entries = try? JSONDecoder().decode([Entry].self, from: data) else { return [] }
+    /// nil when there is an index Brim can't read, so nothing is saved over it and its images stay.
+    func load() -> [ClipboardPin]? {
+        guard let data = try? Data(contentsOf: index) else { return FileManager.default.fileExists(atPath: index.path) ? nil : [] }
+        guard let entries = try? JSONDecoder().decode([Entry].self, from: data) else { return nil }
         return entries.compactMap { entry in
             switch entry.kind {
             case "text": return ClipboardPin(id: entry.id, payload: .text(entry.value))
@@ -113,11 +117,13 @@ struct ClipboardPinStore: Sendable {
             if persistence == nil { oldValue?.erase() } else { try? persistence?.save(pins) }
         }
     }
-    /// Brings back pins saved by an earlier session, without saving over them first.
-    func restore(from store: ClipboardPinStore) {
-        guard pins.isEmpty else { return }
-        let saved = store.load()
+    /// Brings back pins saved by an earlier session, without saving over them first. False when the saved pins
+    /// can't be read: then the store isn't used, rather than emptied.
+    @discardableResult func restore(from store: ClipboardPinStore) -> Bool {
+        guard pins.isEmpty else { return true }
+        guard let saved = store.load() else { Log.shelf.error("Clipboard pins couldn’t be read; leaving them as they are"); return false }
         if !saved.isEmpty { pins = saved }
+        return true
     }
     var message: String?
     @discardableResult func add(_ payload: ClipboardPin.Payload) -> Bool {

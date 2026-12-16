@@ -1,0 +1,7 @@
+/* Permission prompts (Info.plist purpose strings). */
+"NSAppleEventsUsageDescription" = "Brim læser omslag fra Musik eller Spotify og styrer deres afspilning, når du tillader det.";
+"NSCalendarsFullAccessUsageDescription" = "Brim læser kalenderen på denne Mac for at vise din næste begivenhed på øen. Intet gemmes eller sendes nogen steder hen.";
+"NSCalendarsUsageDescription" = "Brim læser kalenderen på denne Mac for at vise din næste begivenhed på øen. Intet gemmes eller sendes nogen steder hen.";
+"NSDesktopFolderUsageDescription" = "Når Skærmbilleder er slået til, viser Brim et eksempel på et skærmbillede, du lige har taget på skrivebordet. Intet forlader din Mac.";
+"NSDownloadsFolderUsageDescription" = "Brim viser overførsler, der stadig er på vej til mappen Overførsler, som en statusring på øen. Brim ser kun på navne og størrelser, og intet forlader din Mac.";
+"NSScreenCaptureUsageDescription" = "Brim tager miniaturer af vinduer til Vinduesskifter og et midlertidigt billede af skrivebordet til den valgfrie Lågfold.";

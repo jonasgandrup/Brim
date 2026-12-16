@@ -444,7 +444,7 @@ struct SettingsView: View {
         case .permissionNeeded:
             Button("Allow Screen Recording…") { model.permissions.requestScreenRecording() }
             if model.permissions.screenRecordingRequested {
-                Button("Restart Brim") { model.restartForLidSetup() }
+                Button("Restart Brim") { model.restartForScreenRecording(returningTo: .labs) }
             }
         case .reduceMotion:
             Button("Open Accessibility…") {
@@ -458,7 +458,7 @@ struct SettingsView: View {
             case .checking, .unverified: ProgressView().controlSize(.small)
             case .failed:
                 Button("Try Again") { model.lid.verifyDesktopCapture(force: true) }
-                Button("Restart Brim") { model.restartForLidSetup() }
+                Button("Restart Brim") { model.restartForScreenRecording(returningTo: .labs) }
             }
         default: EmptyView()
         }

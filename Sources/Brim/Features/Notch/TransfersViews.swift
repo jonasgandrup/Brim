@@ -15,7 +15,7 @@ struct TransferRing: View {
             } else {
                 ProgressView().controlSize(.mini).frame(width: 16, height: 16)
             }
-        }.accessibilityLabel(fraction.map { "Transfer \(Int($0 * 100)) percent" } ?? "Transfer in progress")
+        }.accessibilityLabel(fraction.map { Text("Transfer \(Int($0 * 100)) percent") } ?? Text("Transfer in progress"))
     }
 }
 
@@ -24,7 +24,8 @@ struct TransfersPaneView: View {
     let activities: ScriptActivities
     let enabled: Bool
     let enable: () -> Void
-    let addToShelf: (URL) -> Void
+    /// nil while Files is off, so a finished download isn't offered to a shelf the island doesn't show.
+    let addToShelf: ((URL) -> Void)?
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if !transfers.recent.isEmpty {
@@ -36,7 +37,7 @@ struct TransfersPaneView: View {
                     ForEach(transfers.running) { row($0) }
                     ForEach(transfers.recent) { row($0) }
                 }
-            } else if !enabled {
+            } else if !enabled && transfers.running.isEmpty && transfers.recent.isEmpty {
                 IslandEmptyState(symbol: "arrow.down.circle", title: "Watch Downloads and AirDrops",
                                  detail: "Files still arriving in Downloads, and AirDrops you send from Files.") {
                     Button("Turn On Downloads & AirDrop", action: enable)
@@ -92,8 +93,10 @@ struct TransfersPaneView: View {
             }
             Spacer(minLength: 0)
             if activity.state == .finished, let url = activity.url, FileManager.default.fileExists(atPath: url.path) {
-                Button { addToShelf(url) } label: { Image(systemName: "tray.and.arrow.down") }
-                    .buttonStyle(IslandPressStyle()).help("Add to Files").accessibilityLabel("Add to Files")
+                if let addToShelf {
+                    Button { addToShelf(url) } label: { Image(systemName: "tray.and.arrow.down") }
+                        .buttonStyle(IslandPressStyle()).help("Add to Files").accessibilityLabel("Add to Files")
+                }
                 Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: { Image(systemName: "magnifyingglass") }
                     .buttonStyle(IslandPressStyle()).help("Reveal in Finder").accessibilityLabel("Reveal in Finder")
             }

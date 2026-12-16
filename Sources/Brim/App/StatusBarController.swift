@@ -38,7 +38,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             image.isTemplate = true
             button.image = image
             button.imagePosition = .imageOnly
-            button.toolTip = String(localized: "Brim — the island and Mac utilities")
             button.setAccessibilityLabel("Brim")
         }
         menu.autoenablesItems = false
@@ -55,10 +54,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             _ = model.status.battery; _ = model.status.charging
             _ = model.notch.countdown.state
             _ = model.notch.clock.stopwatch; _ = model.notch.clock.ringing
+            _ = model.notch.manualPresentation
         } onChange: { [weak self] in
-            Task { @MainActor in self?.updateStatusText(); self?.observeStatus() }
+            Task { @MainActor in self?.observeStatus() }
         }
         updateStatusText(); syncStatusTicker()
+        // Here rather than in the menu's action, so a brim://presentation link keeps it right too.
+        item.button?.toolTip = model.notch.manualPresentation ? String(localized: "Brim — island hidden") : String(localized: "Brim — the island and Mac utilities")
     }
     /// A running timer or stopwatch in the menu bar needs a new label each second, and nothing else here does. The
     /// first tick lands just after the shown second changes, then one a second.
@@ -182,7 +184,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
     @objc private func togglePresentation() {
         model.notch.setPresentationMode(!model.notch.manualPresentation)
-        item.button?.toolTip = model.notch.manualPresentation ? String(localized: "Brim — island hidden") : String(localized: "Brim — the island and Mac utilities")
         rebuildMenu()
     }
     @objc private func openNowPlaying() { model.notch.openTool(.nowPlaying) }

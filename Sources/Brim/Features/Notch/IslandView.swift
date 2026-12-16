@@ -254,7 +254,7 @@ struct IslandView: View {
         case .timer: IslandClockView(clock: controller.clock, timer: controller.countdown, calendar: controller.calendar)
         case .transfers:
             TransfersPaneView(transfers: controller.transfers, activities: controller.activities, enabled: preferences.liveTransfers, enable: { controller.connectTransfers() },
-                              addToShelf: { url in controller.shelf.add([url]); controller.selectedTab = .files })
+                              addToShelf: controller.shows(.files) ? { (url: URL) in controller.shelf.add([url]); controller.selectedTab = .files } : nil)
         case .music:
             if media.source == nil || !preferences.mediaEnabled {
                 // Nothing playing: a calm glance at the time, the next event and the battery instead of an empty player.

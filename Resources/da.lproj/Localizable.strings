@@ -544,3 +544,4 @@
 "Passwords and other private copies aren’t pinned." = "Adgangskoder og andre private kopier fastgøres ikke.";
 "Turn on Files to keep copied files." = "Slå Arkiver til for at gemme kopierede arkiver.";
 "Join the meeting" = "Deltag i mødet";
+"A name can’t contain “/” or “:”." = "Et navn kan ikke indeholde “/” eller “:”.";

@@ -140,11 +140,21 @@ final class ShelfCollectionView: NSCollectionView {
             if let shelf, shelf.files.indices.contains(path.item) { shelf.select([shelf.files[path.item].url]) }
         }
         let menu = NSMenu()
-        for (title, action) in [(String(localized: "AirDrop…"), #selector(airDropFiles)), (String(localized: "Compress…"), #selector(compressFiles)), (String(localized: "Copy Files"), #selector(copyFiles)), (String(localized: "Copy Path"), #selector(copyPathFiles)), (String(localized: "Copy to Folder…"), #selector(copyToFolderFiles)), (String(localized: "Rename…"), #selector(renameFile)), (String(localized: "Convert to PNG"), #selector(toPNG)), (String(localized: "Convert to JPEG"), #selector(toJPEG)), (String(localized: "Remove Image Metadata"), #selector(stripMetadata)), (String(localized: "Quick Look"), #selector(previewFiles)), (String(localized: "Reveal in Finder"), #selector(revealFiles)), (String(localized: "Remove from Island"), #selector(removeFiles))] {
+        // The items below say themselves whether they apply; NSMenu would otherwise enable every one it can reach.
+        menu.autoenablesItems = false
+        let ready = !(shelf?.availableSelection.isEmpty ?? true) && shelf?.compressing != true
+        let images = shelf?.actions.selectionHasImages == true
+        let items: [(String, Selector, Bool)] = [
+            (String(localized: "AirDrop…"), #selector(airDropFiles), shelf?.actions.canAirDrop == true),
+            (String(localized: "Compress…"), #selector(compressFiles), true), (String(localized: "Copy Files"), #selector(copyFiles), true),
+            (String(localized: "Copy Path"), #selector(copyPathFiles), true), (String(localized: "Copy to Folder…"), #selector(copyToFolderFiles), true),
+            (String(localized: "Rename…"), #selector(renameFile), true), (String(localized: "Convert to PNG"), #selector(toPNG), images),
+            (String(localized: "Convert to JPEG"), #selector(toJPEG), images), (String(localized: "Remove Image Metadata"), #selector(stripMetadata), images),
+            (String(localized: "Quick Look"), #selector(previewFiles), true), (String(localized: "Reveal in Finder"), #selector(revealFiles), true),
+            (String(localized: "Remove from Island"), #selector(removeFiles), true)]
+        for (title, action, applies) in items {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: ""); item.target = self
-            item.isEnabled = !(shelf?.availableSelection.isEmpty ?? true) && shelf?.compressing != true
-            if title == String(localized: "AirDrop…") { item.isEnabled = item.isEnabled && shelf?.actions.canAirDrop == true }
-            if [String(localized: "Convert to PNG"), String(localized: "Convert to JPEG"), String(localized: "Remove Image Metadata")].contains(title) { item.isEnabled = item.isEnabled && shelf?.actions.selectionHasImages == true }
+            item.isEnabled = ready && applies
             menu.addItem(item)
         }
         return menu

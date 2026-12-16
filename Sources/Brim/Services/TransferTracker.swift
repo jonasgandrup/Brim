@@ -81,8 +81,9 @@ enum TransferScan {
     private var timer: Timer?
     private var known: Set<String>?
     private var downloads: [String: TransferActivity] = [:]
+    /// Partials nobody is writing to: not shown, but still watched so a download that resumes and finishes is announced.
+    private var stalled: Set<String> = []
     private var airDropSend: TransferActivity?
-    private var airDropToken = UUID()
     private var airDropCount = 0
 
     func start(directory override: URL? = nil) {
@@ -101,8 +102,8 @@ enum TransferScan {
         scan()
     }
     func stop() {
-        source?.cancel(); source = nil; timer?.invalidate(); timer = nil
-        known = nil; downloads.removeAll(); airDropSend = nil; running.removeAll(); recent.removeAll()
+        source?.cancel(); source = nil; timer?.invalidate(); timer = nil; directory = nil
+        known = nil; downloads.removeAll(); stalled.removeAll(); airDropSend = nil; running.removeAll(); recent.removeAll()
     }
     func clearRecent() { recent.removeAll() }
 
@@ -112,12 +113,6 @@ enum TransferScan {
         airDropCount = count
         airDropSend = TransferActivity(id: "airdrop-send", kind: .airDropSend, name: count == 1 ? String(localized: "Sending 1 file") : String(localized: "Sending \(count) files"))
         publish()
-        // macOS reports completion or failure; this only keeps a lost callback from leaving a spinner behind.
-        let token = UUID(); airDropToken = token
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(900))
-            if let self, self.airDropToken == token, self.airDropSend != nil { self.cancelAirDropSend() }
-        }
     }
     func cancelAirDropSend() { airDropSend = nil; publish() }
     func endAirDropSend(error: String?) {
@@ -137,7 +132,8 @@ enum TransferScan {
         for (partial, final) in partials {
             seen.insert(final)
             let url = directory.appendingPathComponent(partial)
-            if TransferScan.isStalled(lastWrite: TransferScan.lastWrite(of: url)) { downloads[final] = nil; continue }
+            if TransferScan.isStalled(lastWrite: TransferScan.lastWrite(of: url)) { downloads[final] = nil; stalled.insert(final); continue }
+            stalled.remove(final)
             var activity = downloads[final] ?? TransferActivity(id: "download-\(final)", kind: .download, name: final)
             activity.url = directory.appendingPathComponent(final)
             if url.pathExtension.lowercased() == "download",
@@ -155,6 +151,14 @@ enum TransferScan {
             if FileManager.default.fileExists(atPath: directory.appendingPathComponent(final).path) {
                 activity.state = .finished; activity.fraction = 1
                 finish(activity)
+            }
+        }
+        for final in stalled where !seen.contains(final) {
+            stalled.remove(final)
+            let url = directory.appendingPathComponent(final)
+            // Only a file that has just appeared: an old one of the same name left beside a stale partial isn't news.
+            if let known, !known.contains(final), FileManager.default.fileExists(atPath: url.path) {
+                finish(TransferActivity(id: "download-\(final)", kind: .download, name: final, fraction: 1, state: .finished, url: url))
             }
         }
         // Files that appear whole (no temporary name) from AirDrop are recognised by the app that quarantined them.
@@ -181,8 +185,9 @@ enum TransferScan {
         var next = downloads.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         if let airDropSend { next.insert(airDropSend, at: 0) }
         if next != running { running = next }
-        // Progress inside a package or file can change without a directory event, so poll gently while busy.
-        if running.isEmpty { timer?.invalidate(); timer = nil }
+        // Progress inside a package or file can change without a directory event, so poll gently while a download
+        // is arriving. An AirDrop send reports itself.
+        if downloads.isEmpty { timer?.invalidate(); timer = nil }
         else if timer == nil {
             let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.scan() } }
             timer.tolerance = 0.3

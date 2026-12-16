@@ -15,3 +15,5 @@ jobs:
         run: ./test.sh
       - name: Release build
         run: ./build.sh release
+      - name: Danish translations
+        run: scripts/check-localization.sh

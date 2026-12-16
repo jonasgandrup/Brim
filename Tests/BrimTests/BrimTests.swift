@@ -655,6 +655,32 @@ import Observation
     tracker.stop()
 }
 
+@Test @MainActor func aDownloadThatStalledIsStillAnnouncedWhenItFinishes() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("BrimDownloads-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let tracker = TransferTracker()
+    var finished: [String] = []
+    tracker.onFinished = { finished.append($0.name) }
+    let old = Date(timeIntervalSinceNow: -300)
+    for name in ["slow.zip.crdownload", "leftover.dmg.part", "leftover.dmg"] {
+        let path = directory.appendingPathComponent(name).path
+        try Data([1]).write(to: URL(fileURLWithPath: path))
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: path)
+    }
+    tracker.start(directory: directory)
+    #expect(tracker.running.isEmpty)
+    try FileManager.default.moveItem(at: directory.appendingPathComponent("slow.zip.crdownload"), to: directory.appendingPathComponent("slow.zip"))
+    try FileManager.default.removeItem(at: directory.appendingPathComponent("leftover.dmg.part"))
+    tracker.scan()
+    #expect(finished == ["slow.zip"])
+    // Once turned off, nothing in Downloads is read any more.
+    tracker.stop()
+    try Data([1]).write(to: directory.appendingPathComponent("late.zip.part"))
+    tracker.scan()
+    #expect(tracker.running.isEmpty)
+}
+
 @Test @MainActor func hideIslandFromTheMenuBarComesAndGoes() {
     let controller = NotchController()
     controller.setPresentationMode(true)
@@ -687,6 +713,22 @@ import Observation
     #expect(pngs.isEmpty)
     second.persistence = nil
     #expect(!FileManager.default.fileExists(atPath: directory.path))
+}
+
+@Test @MainActor func pinsBrimCantReadAreLeftAlone() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("BrimPins-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let image = directory.appendingPathComponent("\(UUID().uuidString).png")
+    try Data([1, 2, 3]).write(to: image)
+    try Data("{ not pins".utf8).write(to: directory.appendingPathComponent("pins.json"))
+    let store = ClipboardPinStore(directory: directory)
+    #expect(store.load() == nil)
+    let shelf = ClipboardShelf()
+    #expect(!shelf.restore(from: store))
+    #expect(FileManager.default.fileExists(atPath: image.path))
+    // No index yet is simply no pins.
+    #expect(ClipboardPinStore(directory: directory.appendingPathComponent("empty")).load()?.isEmpty == true)
 }
 
 @Test @MainActor func islandTabsShowTransfersOnlyWhenUseful() {

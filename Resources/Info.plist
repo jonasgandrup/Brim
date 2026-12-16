@@ -47,6 +47,8 @@
 	<string>Brim reads your calendar on this Mac to show your next event in the island. Nothing is stored or sent anywhere.</string>
 	<key>NSCalendarsUsageDescription</key>
 	<string>Brim reads your calendar on this Mac to show your next event in the island. Nothing is stored or sent anywhere.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>When Screenshots is on, Brim shows a preview of a screenshot you just took on the Desktop. Nothing leaves your Mac.</string>
 	<key>NSDownloadsFolderUsageDescription</key>
 	<string>Brim shows downloads that are still arriving in your Downloads folder as a progress ring in the island. It only looks at file names and sizes, and nothing leaves your Mac.</string>
 	<key>NSHighResolutionCapable</key>

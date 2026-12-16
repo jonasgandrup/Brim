@@ -38,8 +38,9 @@ enum BrimCommand: Equatable {
             guard let tool = Self.tool(named: name) else { return nil }
             self = .open(tool)
         case "timer/start", "timer":
-            let minutes = value("minutes").flatMap(Double.init) ?? 5
-            guard minutes.isFinite, minutes > 0, minutes <= 24 * 60 else { return nil }
+            // No minutes means the usual five; minutes that aren't a number are a mistake, not five.
+            let minutes: Double? = if let raw = value("minutes") { Double(raw) } else { 5 }
+            guard let minutes, minutes.isFinite, minutes > 0, minutes <= 24 * 60 else { return nil }
             self = .startTimer(minutes: minutes)
         case "timer/cancel", "timer/stop": self = .cancelTimer
         case "focus/start", "focus": self = .startFocus
@@ -70,9 +71,9 @@ enum BrimCommand: Equatable {
             guard let id = Self.text(value("id")) ?? Self.text(value("title")) else { return nil }
             self = .endActivity(id: id, title: Self.text(value("title")), finished: !path.hasSuffix("cancel"))
         case "shelf/add":
-            guard let raw = value("path"), !raw.isEmpty else { return nil }
-            let file = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath)
-            self = .addToShelf(file)
+            // A full path only: a relative one would quietly resolve against wherever Brim happens to be.
+            guard let raw = value("path"), case let path = (raw as NSString).expandingTildeInPath, path.hasPrefix("/") else { return nil }
+            self = .addToShelf(URL(fileURLWithPath: path))
         case "settings": self = .settings
         default: return nil
         }

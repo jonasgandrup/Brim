@@ -136,6 +136,7 @@ import AppKit
     #expect(command("brim://timer/start?minutes=2.5") == .startTimer(minutes: 2.5))
     #expect(command("brim://timer/start") == .startTimer(minutes: 5))
     #expect(command("brim://timer/start?minutes=-1") == nil)
+    #expect(command("brim://timer/start?minutes=abc") == nil && command("brim://timer/start?minutes=") == nil)
     #expect(command("brim://focus/start") == .startFocus)
     #expect(command("brim://presentation?enabled=off") == .presentation(false))
     #expect(command("brim://presentation") == .presentation(nil))
@@ -144,6 +145,8 @@ import AppKit
     let long = String(repeating: "a", count: 200)
     #expect(command("brim://message?text=\(long)") == .message(String(repeating: "a", count: BrimCommand.maxMessageLength), symbol: "bell.fill"))
     #expect(command("brim://shelf/add?path=/tmp/a.txt") == .addToShelf(URL(fileURLWithPath: "/tmp/a.txt")))
+    #expect(command("brim://shelf/add?path=etc/hosts") == nil)
+    #expect(command("brim://shelf/add?path=~/a.txt") == .addToShelf(URL(fileURLWithPath: NSHomeDirectory() + "/a.txt")))
     #expect(command("brim://unknown") == nil)
     #expect(command("https://open") == nil)
 }
@@ -185,6 +188,14 @@ import AppKit
     let restored = FileShelf()
     restored.restore(from: defaults)
     #expect(restored.files.map { $0.url.resolvingSymlinksInPath() } == [file.resolvingSymlinksInPath()])
+    // A file moved while Brim runs is still saved with the next change, and found where it went.
+    let other = directory.appendingPathComponent("other.txt"), moved = directory.appendingPathComponent("moved.txt")
+    try Data().write(to: other)
+    try FileManager.default.moveItem(at: file, to: moved)
+    shelf.add([other])
+    let again = FileShelf()
+    again.restore(from: defaults)
+    #expect(Set(again.files.map { $0.url.resolvingSymlinksInPath() }) == [moved.resolvingSymlinksInPath(), other.resolvingSymlinksInPath()])
     shelf.persistence = nil
     #expect(defaults.object(forKey: FileShelf.storageKey) == nil)
 }

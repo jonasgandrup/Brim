@@ -18,6 +18,8 @@ final class FileShelf {
         didSet { if persistence == nil { oldValue?.removeObject(forKey: Self.storageKey) } else { save() } }
     }
     static let storageKey = "fileShelfBookmarks"
+    /// The last bookmark made for each file, kept so one moved while Brim runs is still saved and found again.
+    @ObservationIgnored private var bookmarks: [URL: Data] = [:]
     var message: String?
     private(set) var selectedURLs: Set<URL> = []
     var systemUIActive = false
@@ -53,8 +55,13 @@ final class FileShelf {
     func clear() { files.removeAll(); selectedURLs.removeAll(); message = nil }
     private func save() {
         guard let persistence else { return }
-        let bookmarks = files.compactMap { try? $0.url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) }
-        if bookmarks.isEmpty { persistence.removeObject(forKey: Self.storageKey) } else { persistence.set(bookmarks, forKey: Self.storageKey) }
+        var kept: [URL: Data] = [:]
+        for file in files {
+            kept[file.url] = (try? file.url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)) ?? bookmarks[file.url]
+        }
+        bookmarks = kept
+        let saved = files.compactMap { kept[$0.url] }
+        if saved.isEmpty { persistence.removeObject(forKey: Self.storageKey) } else { persistence.set(saved, forKey: Self.storageKey) }
     }
     /// Brings back the files saved by an earlier session that still exist.
     func restore(from defaults: UserDefaults) {
@@ -63,7 +70,7 @@ final class FileShelf {
         for bookmark in bookmarks {
             var stale = false
             guard let url = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting], relativeTo: nil, bookmarkDataIsStale: &stale) else { continue }
-            urls.append(url)
+            urls.append(url); self.bookmarks[url.standardizedFileURL] = bookmark
         }
         if !urls.isEmpty { add(urls); message = nil }
         Log.shelf.debug("Restored \(urls.count) of \(bookmarks.count) shelf files")
