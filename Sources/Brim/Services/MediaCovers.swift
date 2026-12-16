@@ -5,7 +5,9 @@ import ImageIO
 /// while it's fetched again. Small and memory-only.
 struct MediaCoverCache {
     private var covers: [String: NSImage] = [:]
-    private static func key(source: String, title: String, identifier: String) -> String { source + "\n" + title + "\n" + identifier }
+    /// The helper builds the same key to leave out a cover Brim has (`SystemMediaBridge.playerFunctions`).
+    static func key(source: String, title: String, identifier: String) -> String { source + "\n" + title + "\n" + identifier }
+    var keys: [String] { Array(covers.keys) }
     func cover(source: String, title: String, identifier: String) -> NSImage? { covers[Self.key(source: source, title: title, identifier: identifier)] }
     mutating func remember(_ image: NSImage, source: String, title: String, identifier: String) {
         if covers.count >= 24 { covers.removeAll(keepingCapacity: true) }

@@ -470,13 +470,51 @@ private actor ReadCounter {
     media.stop()
 }
 
+private func coverPNG(side: Int) throws -> Data {
+    let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+    return try #require(bitmap.representation(using: .png, properties: [:]))
+}
+
 @Test @MainActor func bigCoversAreDecodedAtTheSizeTheyreShown() throws {
-    let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1200, pixelsHigh: 1200, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
-    let png = try #require(bitmap.representation(using: .png, properties: [:]))
+    let png = try coverPNG(side: 1200)
     let media = MediaService()
     var snapshot = session(playerA); snapshot.artwork = png.base64EncodedString()
     media.apply(snapshot)
     let cover = try #require(media.artwork?.cgImage(forProposedRect: nil, context: nil, hints: nil))
     #expect(max(cover.width, cover.height) == MediaCover.maxPixels)
+    media.stop()
+}
+
+@Test @MainActor func coversAlreadyHereAreOnlyMentioned() throws {
+    let png = try coverPNG(side: 64)
+    let media = MediaService()
+    var first = session(playerA, title: "One"); first.artwork = png.base64EncodedString()
+    media.apply(first)
+    #expect(media.coversHeld.contains(MediaCoverCache.key(source: playerA.source, title: "One", identifier: "One")))
+    media.apply(session(playerA, title: "Two"))
+    #expect(media.artwork == nil)
+    // Back to the first track: the read only says it has a cover, and the remembered one is shown.
+    var back = session(playerA, title: "One"); back.coverHeld = true
+    media.apply(back)
+    #expect(media.artwork != nil)
+    #expect(!media.refreshing)
+    media.stop()
+}
+
+@Test @MainActor func aCoverLeftOutThatIsNoLongerHereIsAskedForAgain() async throws {
+    let encoded = try coverPNG(side: 64).base64EncodedString()
+    let withCover: SystemMediaSnapshot = { var value = session(playerA); value.artwork = encoded; return value }()
+    let media = MediaService()
+    media.playersReader = { [] }
+    media.playerReader = { _ in nil }
+    media.isBrowser = { _ in false }
+    media.snapshotReader = { withCover }
+    var held = session(playerA); held.coverHeld = true
+    media.apply(held)
+    for _ in 0..<100 {
+        if media.artwork != nil { break }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(media.artwork != nil)
     media.stop()
 }

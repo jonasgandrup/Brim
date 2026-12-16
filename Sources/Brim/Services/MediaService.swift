@@ -40,13 +40,16 @@ final class MediaService {
     private var discoveryTime: TimeInterval = -.infinity
     private let defaults: UserDefaults?
     @ObservationIgnored private var covers = MediaCoverCache()
-    @ObservationIgnored var playerReader: @Sendable (MediaPlayer) async -> SystemMediaSnapshot? = { await SystemMediaBridge.snapshot(for: $0) }
+    @ObservationIgnored var playerReader: @Sendable (MediaPlayer) async -> SystemMediaSnapshot? = { _ in nil }
     @ObservationIgnored var playersReader: @MainActor () async -> [MediaPlayer] = { await MediaPlayerDiscovery.players() }
     init(defaults: UserDefaults? = nil) {
         self.defaults = defaults ?? AppEnvironment.persistentDefaults
         if let source = self.defaults?.string(forKey: "mediaPinnedSource"), !source.isEmpty {
             pinnedPlayer = MediaPlayer(source: source, name: self.defaults?.string(forKey: "mediaPinnedName") ?? source, processID: 0)
         }
+        // Each read says which covers are already here, so the helper sends a cover once rather than with every answer.
+        playerReader = { [weak self] player in await SystemMediaBridge.snapshot(for: player, coversHeld: self?.coversHeld ?? []) }
+        snapshotReader = { [weak self] in await SystemMediaBridge.snapshot(coversHeld: self?.coversHeld ?? []) }
         sleepTimer.readTrack = { [weak self] player in await self?.playerReader(player) }
         sleepTimer.pauseTrack = { [weak self] snapshot in
             guard let self, !Task.isCancelled, let source = snapshot.source, let title = snapshot.title,
@@ -97,6 +100,11 @@ final class MediaService {
         guard let source else { return }
         covers.remember(image, source: source, title: title, identifier: identifier)
     }
+    /// The covers already here, which a read needn't carry again: the one showing and the ones remembered.
+    var coversHeld: [String] {
+        guard artwork != nil, let source else { return covers.keys }
+        return covers.keys + [MediaCoverCache.key(source: source, title: title, identifier: identifier)]
+    }
     private(set) var seekSupported = false
     private(set) var scrubPosition: Double?
     private var scrubItem: MediaItemIdentity?
@@ -106,7 +114,7 @@ final class MediaService {
     private var identifier = ""
     private var playerPath = ""
     private(set) var commandPending = false { didSet { if !commandPending { readWaitingChange() } } }
-    @ObservationIgnored var snapshotReader: @Sendable () async -> SystemMediaSnapshot? = { await SystemMediaBridge.snapshot() }
+    @ObservationIgnored var snapshotReader: @Sendable () async -> SystemMediaSnapshot? = { nil }
     @ObservationIgnored var playbackTransport: @Sendable (MediaPlaybackRequest, Bool) async -> MediaCommandResult = { request, system in
         system ? await SystemMediaBridge.send(request) : await PlayerAutomation.command(request)
     }
@@ -287,8 +295,15 @@ final class MediaService {
             let value = MediaTimeline(duration: duration, position: position, rate: rate, measuredAt: Date())
             if value.usable { timeline = value }
         }
-        // Sent with every reading; only worth decoding for a new track, or when there's no cover yet.
-        if coverChanged || artwork == nil, let encoded = snapshot.artwork, let data = Data(base64Encoded: encoded), data.count < 2_000_000, let image = MediaCover.image(data) { artwork = image; rememberCover(image) }
+        // Only worth decoding for a new track, or when there's no cover yet.
+        if coverChanged || artwork == nil {
+            if let encoded = snapshot.artwork, let data = Data(base64Encoded: encoded), data.count < 2_000_000, let image = MediaCover.image(data) { artwork = image; rememberCover(image) }
+            else if snapshot.coverHeld == true, artwork == nil {
+                // Left out because the read said it was here. If the cache has made room since, the next read asks for it.
+                artwork = covers.cover(source: nextSource, title: nextTitle, identifier: nextIdentifier)
+                if artwork == nil { changeWaiting = true; readWaitingChange() }
+            }
+        }
         message = nil
     }
     private func setSource(_ bundle: String?, name: String, parent: String? = nil) {

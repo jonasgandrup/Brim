@@ -16,6 +16,8 @@ struct SystemMediaSnapshot: Decodable, Sendable {
     var canSeek: Bool? = nil
     var playerPath: String? = nil
     var changing: Bool? = nil
+    /// There's a cover, left out because the read said Brim already has it.
+    var coverHeld: Bool? = nil
     var processID: Int32? = nil
     /// The app behind a helper process that publishes media on its behalf.
     var parentSource: String? = nil
@@ -274,7 +276,7 @@ enum SystemMediaBridge {
         return {path:response.playerPath, info:info, commands:response.supportedCommands,
                 rate:scalar(response,'playbackRate'), close:function(){controller.endLoadingUpdates;}};
     }
-    function snapshotFrom(value) {
+    function snapshotFrom(value, held) {
         const path=value.path, info=value.info, k='kMRMediaRemoteNowPlayingInfo';
         let rate=scalar(info,k+'PlaybackRate');
         if (rate===null) rate=value.rate;
@@ -285,12 +287,15 @@ enum SystemMediaBridge {
         const result={available:true,title:scalar(info,k+'Title'),artist:scalar(info,k+'Artist'),source:scalar(path.client,'bundleIdentifier'),parentSource:scalar(path.client,'parentApplicationBundleIdentifier'),sourceName:scalar(path.client,'displayName'),
                       processID:Number(scalar(path.client,'processIdentifier')), playerPath:pathData(path),identifier:identity(info),rate:rate,duration:scalar(info,k+'Duration'),position:position,canSeek:false};
         try { const commands=value.commands; for(let i=0;i<commands.count;i++){const c=commands.objectAtIndex(i);if(Number(scalar(c,'command'))===24 && scalar(c,'enabled')===true)result.canSeek=true;} } catch(_){}
-        try {const art=info.objectForKey(k+'ArtworkData');if(art && art.length>0 && art.length<2000000)result.artwork=ObjC.unwrap(art.base64EncodedStringWithOptions(0));}catch(_){}
+        // A cover Brim already has is only mentioned: sending it again is megabytes of text for nothing. Same key as MediaCoverCache.
+        try {const art=info.objectForKey(k+'ArtworkData');if(art && art.length>0 && art.length<2000000){
+            if(held && held.indexOf(String(result.source||'system.nowplaying')+'\n'+result.title+'\n'+result.identifier)>=0)result.coverHeld=true;
+            else result.artwork=ObjC.unwrap(art.base64EncodedStringWithOptions(0));}}catch(_){}
         return result;
     }
     """#
     static let readFunction = #"""
-    function readOnce(argv) {
+    function readOnce(argv, held) {
         if (!frameworkReady()) return JSON.stringify({available:false});
         let value;
         try {
@@ -307,13 +312,14 @@ enum SystemMediaBridge {
                 if (!path.isEqual(request.localNowPlayingPlayerPath)) return JSON.stringify({available:true,changing:true});
                 value={path:path,info:item.nowPlayingInfo,commands:request.localSupportedCommands,rate:scalar(item.metadata,'playbackRate'),close:function(){}};
             }
-            return JSON.stringify(value ? snapshotFrom(value) : {available:true});
+            return JSON.stringify(value ? snapshotFrom(value, held) : {available:true});
         } catch(_){return JSON.stringify({available:false});}
         finally {if(value)value.close();}
     }
     """#
     static let readScript = bootstrap + "ObjC.import('AppKit');" + playerFunctions + readFunction + "\nfunction run(argv) { return readOnce(argv); }"
-    /// The helper: one JSON argument array per input line, one JSON snapshot per output line, in order. It also listens
+    /// The helper: one JSON argument array per input line, one JSON reply per output line, in order. A read is
+    /// `["read", source, process, covers held...]`, with no source for whatever macOS shows. It also listens
     /// for MediaRemote's change notifications, which macOS delivers to this Apple tool but not to Brim, and writes
     /// `changed` once a burst of them settles, so Brim reads when something happens instead of asking every few seconds.
     /// `listening` on its first line says the notifications are on.
@@ -331,7 +337,7 @@ enum SystemMediaBridge {
                 // Let MediaRemote deliver any queued updates before answering.
                 $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.01));
                 let reply;
-                try { const request=JSON.parse(line); reply=request[0]==='command'?sendCommand(request.slice(1)):request[0]==='seek'?sendSeek(request.slice(1)):readOnce(request); } catch(_) { reply=JSON.stringify({available:false}); }
+                try { const request=JSON.parse(line); reply=request[0]==='command'?sendCommand(request.slice(1)):request[0]==='seek'?sendSeek(request.slice(1)):readOnce(request[1]?request.slice(1,3):[],request.slice(3)); } catch(_) { reply=JSON.stringify({available:false}); }
                 write(reply);
             }
         }
@@ -430,10 +436,11 @@ enum SystemMediaBridge {
             arguments: [request.item.source, request.item.title, request.item.identifier, String(request.position), validateOnly ? "validate" : "send", request.item.playerPath])
         return success && result == (validateOnly ? "validated" : "submitted")
     }
-    static func snapshot(for player: MediaPlayer) async -> SystemMediaSnapshot? {
-        await read([player.source, String(player.processID)])
+    /// `coversHeld`: keys of the covers the caller already has (`MediaCoverCache.key`), which the helper leaves out.
+    static func snapshot(for player: MediaPlayer, coversHeld: [String] = []) async -> SystemMediaSnapshot? {
+        await read([player.source, String(player.processID)], coversHeld: coversHeld)
     }
-    static func snapshot() async -> SystemMediaSnapshot? { await read([]) }
+    static func snapshot(coversHeld: [String] = []) async -> SystemMediaSnapshot? { await read([], coversHeld: coversHeld) }
     private static func decode(_ text: String?) -> SystemMediaSnapshot? {
         guard let data = text?.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(SystemMediaSnapshot.self, from: data)
@@ -442,14 +449,16 @@ enum SystemMediaBridge {
         let (text, success) = await MediaScriptRunner.run(readScript, javaScript: true, arguments: arguments)
         return success ? decode(text) : nil
     }
-    private static func read(_ arguments: [String]) async -> SystemMediaSnapshot? {
+    /// A one-shot read always carries the cover: there's one every ten minutes, or while the helper isn't trusted.
+    private static func read(_ arguments: [String], coversHeld: [String]) async -> SystemMediaSnapshot? {
         let helper = NowPlayingHelper.shared
+        let request = ["read"] + (arguments.isEmpty ? ["", ""] : arguments) + coversHeld
         guard helper.trusted else { helper.listen(); return await oneShotSnapshot(arguments) }
-        guard let fromHelper = decode(await helper.read(arguments)) else { return await oneShotSnapshot(arguments) }
+        guard let fromHelper = decode(await helper.read(request)) else { return await oneShotSnapshot(arguments) }
         guard helper.dueForVerification(), let fresh = await oneShotSnapshot(arguments), !agrees(fromHelper, fresh) else { return fromHelper }
         // Playback can change between the two reads, so one mismatch proves nothing: compare a second pair. Not trusting
         // the helper sends every later read through a scripting launch of its own.
-        guard let again = decode(await helper.read(arguments)), let confirm = await oneShotSnapshot(arguments) else { return fresh }
+        guard let again = decode(await helper.read(request)), let confirm = await oneShotSnapshot(arguments) else { return fresh }
         if agrees(again, confirm) { return again }
         helper.distrust(reason: "a long-lived read disagreed with a fresh one, twice")
         return confirm
