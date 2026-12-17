@@ -124,10 +124,7 @@ final class BrimAppModel {
         if preferences.notchEnabled {
             status.start(); notch.start(preferences: preferences, status: status, media: media, onOpenSettings: { [weak self] in self?.openSettings(page: .notch) })
         } else {
-            // The timer and alarm live in the island; with it off they would run on where nobody can see or stop them.
-            notch.stop()
-            if notch.countdown.active { notch.countdown.cancel() }
-            if notch.clock.alarmDate != nil || notch.clock.ringing { notch.clock.cancelAlarm() }
+            notch.turnOff()
             if preferences.menuBarStatus == .battery { status.start() } else { status.stop() }
         }
         media.playerAccess = preferences.playerAccess

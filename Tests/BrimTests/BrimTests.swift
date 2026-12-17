@@ -822,6 +822,39 @@ import Observation
     controller.shelf.clear()
 }
 
+@Test @MainActor func turningTheIslandOffEndsItsTimerAndAlarm() throws {
+    let suite = "BrimTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let preferences = Preferences(defaults: defaults)
+    let controller = NotchController()
+    controller.start(preferences: preferences, status: SystemStatus(), media: MediaService(defaults: defaults))
+    defer { controller.clock.cancelAlarm(); controller.stop() }
+    controller.countdown.start(seconds: 600)
+    controller.clock.arm(at: Date().addingTimeInterval(3600))
+    #expect(controller.countdown.active && controller.clock.alarmDate != nil)
+    // With the island gone there'd be nothing to see them by, or to stop them with.
+    controller.turnOff()
+    #expect(!controller.countdown.active && controller.clock.alarmDate == nil)
+}
+
+@Test @MainActor func aSpeakerWithNoBatteryShowsWhereSoundPlays() throws {
+    let suite = "BrimTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let preferences = Preferences(defaults: defaults)
+    let controller = NotchController()
+    controller.start(preferences: preferences, status: SystemStatus(), media: MediaService(defaults: defaults))
+    defer { controller.stop() }
+    let speaker = BluetoothDevice(id: "9", name: "Kitchen", kind: "Speaker")
+    // A notice about the system, so only with those on, the way Everything has them.
+    controller.deviceConnected(speaker)
+    #expect(controller.hud?.label != "Playing on Kitchen" && controller.feedback != "Playing on Kitchen")
+    preferences.systemChanges = true
+    controller.deviceConnected(speaker)
+    #expect(controller.hud?.label == "Playing on Kitchen" || controller.feedback == "Playing on Kitchen")
+}
+
 @Test @MainActor func levelsAreReadBackFromTheSwitchesAndNeverTurnOnWhatAsksPermission() throws {
     let suite = "BrimTests.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))

@@ -643,6 +643,13 @@ final class NotchController {
         keyMonitor = nil; globalMouseMonitor = nil; localMouseMonitor = nil; pressureMonitor = nil
         watchPointer(false); sensor?.remove(); sensor = nil; edge = nil
     }
+    /// The island was turned off. Its timer and alarm go too: left running, they would go on where nobody can see or stop them.
+    /// Quitting only stops the island, so a timer picks up again on relaunch.
+    func turnOff() {
+        stop()
+        if countdown.active { countdown.cancel() }
+        if clock.alarmDate != nil || clock.ringing { clock.cancelAlarm() }
+    }
 
     // MARK: Panel
 

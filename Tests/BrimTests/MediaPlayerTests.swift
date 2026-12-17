@@ -457,6 +457,21 @@ private actor PlaybackFeed {
     #expect(dropped.source == playerB.source)
 }
 
+@Test @MainActor func aReadCalledOffMidwayStillFindsMusicUnderneathNextTime() async {
+    let chooser = NowPlayingChooser()
+    // Something paused is Now Playing while music plays on underneath, and the look for it is called off halfway.
+    let calledOff = Task { @MainActor in
+        await chooser.choose(main: session(playerB, rate: 0), players: [playerA, playerB], isBrowser: { _ in false }) { player in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return session(player)
+        }
+    }
+    #expect(await calledOff.value.source == playerB.source)
+    // The read that replaces it looks again, rather than taking the paused player as already weighed.
+    let next = await chooser.choose(main: session(playerB, rate: 0), players: [playerA, playerB], isBrowser: { _ in false }) { session($0) }
+    #expect(next.source == playerA.source)
+}
+
 @Test @MainActor func theSameTrackDoesNotDecodeItsCoverAgain() throws {
     let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
     let png = try #require(bitmap.representation(using: .png, properties: [:]))

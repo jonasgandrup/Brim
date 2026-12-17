@@ -211,6 +211,37 @@ private func runBrimCommand(_ arguments: [String], brimRunning: Bool = true) thr
     #expect(!SwitcherKeyTap.isTrigger(code: tab, flags: .maskCommand, modifier: .maskAlternate))
 }
 
+/// One key press as the switcher's event tap hands it over, with ⌘ held.
+@MainActor private func press(_ switcher: WindowSwitcher, _ code: CGKeyCode, down: Bool = true) -> Bool {
+    guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { Issue.record("No key event"); return false }
+    event.flags = .maskCommand
+    return switcher.handle(type: down ? .keyDown : .keyUp, event: event)
+}
+
+@Test @MainActor func theSwitcherKeepsBothHalvesOfEveryKeyItTakesAndNoOthers() {
+    let switcher = WindowSwitcher()
+    let arrow: CGKeyCode = 124, down: CGKeyCode = 125, escape: CGKeyCode = 53, letter: CGKeyCode = 0
+    // Closed, every key goes to the app.
+    #expect(!press(switcher, arrow)); #expect(!press(switcher, arrow, down: false))
+    switcher.visible = true
+    // A release whose press went to the app before the switcher opened goes to the app as well.
+    #expect(!press(switcher, down, down: false))
+    // A key it uses is kept, release included; a key it doesn't use reaches the app, press and release.
+    #expect(press(switcher, arrow))
+    #expect(!press(switcher, letter)); #expect(!press(switcher, letter, down: false))
+    #expect(press(switcher, arrow, down: false))
+    #expect(!press(switcher, arrow, down: false))
+    // Escape closes it, and its release is still kept from the app that's now in front.
+    #expect(press(switcher, escape)); #expect(!switcher.visible)
+    #expect(press(switcher, escape, down: false))
+    // Stopped halfway, as when macOS turns the tap off, nothing is held back afterwards.
+    switcher.visible = true
+    #expect(press(switcher, down))
+    switcher.stop()
+    #expect(!switcher.visible)
+    #expect(!press(switcher, down, down: false))
+}
+
 @Test @MainActor func theTrackpadIsLeftAloneUntilTheIslandWantsIt() {
     let motion = DesktopMotionMonitor()
     motion.start { _ in }

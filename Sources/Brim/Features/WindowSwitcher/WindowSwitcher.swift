@@ -260,7 +260,7 @@ final class WindowSwitcher {
         awaitingPresentation = false; activateWhenReady = false; pendingSteps = 0
         dismiss(activate: false); swallowedKeys.removeAll()
     }
-    private func handle(type: CGEventType, event: CGEvent) -> Bool {
+    func handle(type: CGEventType, event: CGEvent) -> Bool {
         let code = event.getIntegerValueField(.keyboardEventKeycode)
         if type == .keyUp { return swallowedKeys.remove(code) != nil }
         let swallowed = handleKey(type: type, code: code, event: event)
