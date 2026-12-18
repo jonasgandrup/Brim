@@ -7,6 +7,8 @@ actor DownloadScanner {
     struct Result: Sendable {
         let running: [TransferActivity]
         let finished: [TransferActivity]
+        /// Only full directory reads can invalidate links in recent history.
+        let removed: Set<String>
     }
 
     private let override: URL?
@@ -76,13 +78,14 @@ actor DownloadScanner {
                 }
             }
         }
+        let removed = known?.subtracting(current) ?? []
         known = current
-        return snapshot(finished: finished)
+        return snapshot(finished: finished, removed: removed)
     }
 
-    private func snapshot(finished: [TransferActivity]) -> Result {
+    private func snapshot(finished: [TransferActivity], removed: Set<String> = []) -> Result {
         let running = downloads.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        return Result(running: running, finished: finished)
+        return Result(running: running, finished: finished, removed: removed)
     }
 
     private func update(_ final: String, at url: URL, in directory: URL) {

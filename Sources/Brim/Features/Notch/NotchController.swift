@@ -210,7 +210,7 @@ final class NotchController {
     /// Only a single running job gets the narrower pane. A queue needs the full list width.
     var singleJob: Bool {
         displayedTab == .transfers && feedback == nil && !dropTargeted && transfers.recent.isEmpty
-            && transfers.running.count + activities.running.count == 1
+            && transfers.runIDs.count + activities.runIDs.count == 1
     }
     var expansion: IslandExpansion {
         if expanded, let width = feedback?.noticeWidth { return .notice(width: width) }

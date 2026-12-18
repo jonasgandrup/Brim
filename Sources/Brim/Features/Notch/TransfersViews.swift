@@ -73,7 +73,12 @@ struct TransfersPaneView: View {
         TransferRow(title: activity.name, symbol: activity.symbol, fraction: activity.fraction,
                     bytes: activity.bytes, state: activity.state) {
             if activity.state == .finished, let url = activity.url {
-                TransferFileActions(url: url, addToShelf: addToShelf)
+                if let addToShelf {
+                    Button { addToShelf(url) } label: { Image(systemName: "tray.and.arrow.down") }
+                        .buttonStyle(IslandPressStyle()).help("Add to Files").accessibilityLabel("Add to Files")
+                }
+                Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: { Image(systemName: "magnifyingglass") }
+                    .buttonStyle(IslandPressStyle()).help("Reveal in Finder").accessibilityLabel("Reveal in Finder")
             }
         }
     }
@@ -137,32 +142,5 @@ private struct TransferRow<Actions: View>: View {
         if let fraction { parts.append(String(localized: "\(Int(fraction * 100))%")) }
         if let bytes { parts.append(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)) }
         return parts.isEmpty ? String(localized: "In progress") : parts.joined(separator: " · ")
-    }
-}
-
-private struct TransferFileActions: View {
-    let url: URL
-    let addToShelf: ((URL) -> Void)?
-    @State private var available = false
-
-    var body: some View {
-        HStack(spacing: 10) {
-            if available {
-                if let addToShelf {
-                    Button { addToShelf(url) } label: { Image(systemName: "tray.and.arrow.down") }
-                        .buttonStyle(IslandPressStyle()).help("Add to Files").accessibilityLabel("Add to Files")
-                }
-                Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: { Image(systemName: "magnifyingglass") }
-                    .buttonStyle(IslandPressStyle()).help("Reveal in Finder").accessibilityLabel("Reveal in Finder")
-            }
-        }
-        .task(id: url) {
-            let exists = await Self.exists(url)
-            if !Task.isCancelled { available = exists }
-        }
-    }
-
-    @concurrent private static func exists(_ url: URL) async -> Bool {
-        FileManager.default.fileExists(atPath: url.path)
     }
 }

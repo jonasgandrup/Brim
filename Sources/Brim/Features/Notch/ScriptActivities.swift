@@ -14,7 +14,13 @@ struct ScriptActivity: Identifiable, Equatable {
 }
 
 @MainActor @Observable final class ScriptActivities {
-    private(set) var running: [ScriptActivity] = []
+    private(set) var runIDs: [UUID] = []
+    private(set) var running: [ScriptActivity] = [] {
+        didSet {
+            let ids = running.map(\.runID)
+            if ids != runIDs { runIDs = ids }
+        }
+    }
     @ObservationIgnored var onFinish: (ScriptActivity) -> Void = { _ in }
     static let limit = 4
     /// A caller that stops reporting (a script that crashed) doesn't leave a ring behind forever.
@@ -24,10 +30,12 @@ struct ScriptActivity: Identifiable, Equatable {
     /// Starts or updates an activity. A progress of 1 finishes it.
     func update(id: String, title: String?, symbol: String?, progress: Double?, now: Date = Date()) {
         if let index = running.firstIndex(where: { $0.id == id }) {
-            if let title { running[index].title = title }
-            if let symbol { running[index].symbol = symbol }
-            if let progress { running[index].progress = progress }
-            running[index].updated = now
+            var activity = running[index]
+            if let title { activity.title = title }
+            if let symbol { activity.symbol = symbol }
+            if let progress { activity.progress = progress }
+            activity.updated = now
+            running[index] = activity
         } else {
             running.append(ScriptActivity(id: id, title: title ?? String(localized: "Activity"), symbol: symbol ?? "bolt.fill", progress: progress, updated: now))
             if running.count > Self.limit { running.removeFirst(running.count - Self.limit) }
@@ -39,6 +47,7 @@ struct ScriptActivity: Identifiable, Equatable {
     func end(id: String, title: String? = nil, finished: Bool) {
         guard let index = running.firstIndex(where: { $0.id == id }) else { return }
         var activity = running.remove(at: index)
+        if running.isEmpty { sweepTask?.cancel(); sweepTask = nil }
         if let title { activity.title = title }
         if finished { onFinish(activity) }
     }
@@ -57,7 +66,7 @@ struct ScriptActivity: Identifiable, Equatable {
         sweepTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60))
-                guard let self else { return }
+                guard !Task.isCancelled, let self else { return }
                 self.sweep()
                 if self.running.isEmpty { self.sweepTask = nil; return }
             }

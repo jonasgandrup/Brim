@@ -117,3 +117,24 @@ import Testing
         print("BrimProfile listDirectory=\(list) medianMilliseconds=\(times.sorted()[10])")
     }
 }
+
+@Test @MainActor func deletingACompletedDownloadRetiresOnlyItsActions() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let tracker = TransferTracker()
+    defer { tracker.stop() }
+    let part = root.appendingPathComponent("clip.part")
+    let final = root.appendingPathComponent("clip")
+    try Data([1]).write(to: part)
+    tracker.start(directory: root)
+    await tracker.scan()
+    try FileManager.default.moveItem(at: part, to: final)
+    await tracker.scan()
+    let finished = try #require(tracker.recent.first)
+    #expect(finished.url?.lastPathComponent == "clip")
+    try FileManager.default.removeItem(at: final)
+    await tracker.scan()
+    #expect(tracker.recent.first?.id == finished.id)
+    #expect(tracker.recent.first?.url == nil)
+}

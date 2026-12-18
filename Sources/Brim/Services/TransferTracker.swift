@@ -73,10 +73,18 @@ enum TransferScan {
 /// Watches the Downloads folder for files that are still arriving, and reports AirDrops sent from the
 /// shelf. Opt-in: reading Downloads makes macOS ask for permission the first time.
 @MainActor @Observable final class TransferTracker {
-    private(set) var running: [TransferActivity] = []
+    /// Progress redraws the rows and ring. Only a change of jobs needs the
+    /// controller to reconsider dismissal, hit regions and panel visibility.
+    private(set) var runIDs: [UUID] = []
+    private(set) var running: [TransferActivity] = [] {
+        didSet {
+            let ids = running.map(\.id)
+            if ids != runIDs { runIDs = ids }
+        }
+    }
     private(set) var recent: [TransferActivity] = []
     private(set) var accessProblem: String?
-    var hasRunning: Bool { !running.isEmpty }
+    var hasRunning: Bool { !runIDs.isEmpty }
     @ObservationIgnored var onFinished: (TransferActivity) -> Void = { _ in }
     @ObservationIgnored private var scanner: DownloadScanner?
     @ObservationIgnored private var source: DispatchSourceFileSystemObject?
@@ -158,6 +166,11 @@ enum TransferScan {
                 guard self.scanner === scanner, !Task.isCancelled else { return }
                 if let result {
                     if self.accessProblem != nil { self.accessProblem = nil }
+                    for index in self.recent.indices {
+                        if let url = self.recent[index].url, result.removed.contains(url.lastPathComponent) {
+                            self.recent[index].url = nil
+                        }
+                    }
                     self.downloads = result.running
                     self.publish()
                     for activity in result.finished {

@@ -44,8 +44,8 @@ extension NotchController {
         if countdown.active { kinds.insert(.timer) }
         if clock.stopwatch.running { kinds.insert(.stopwatch) }
         if clock.ringing { kinds.insert(.alarm) }
-        for transfer in transfers.running { kinds.insert(.job(transfer.id)) }
-        for activity in activities.running { kinds.insert(.job(activity.runID)) }
+        for id in transfers.runIDs { kinds.insert(.job(id)) }
+        for id in activities.runIDs { kinds.insert(.job(id)) }
         if media?.sleepTimer.schedule != nil { kinds.insert(.sleep) }
         if shelfHasFiles { kinds.insert(.files) }
         if clipboardHasPins { kinds.insert(.clipboard) }
@@ -59,7 +59,7 @@ extension NotchController {
     var mediaHiddenForItsApp: Bool { preferences?.mediaEnabled == true && media?.playing == true && mediaStepsAside }
     var compactActivities: CompactActivities {
         CompactActivities(media: mediaVisible, countdown: countdown.active, stopwatch: clock.stopwatch.running,
-                          alarm: clock.ringing, transfers: transfers.hasRunning || !activities.running.isEmpty,
+                          alarm: clock.ringing, transfers: transfers.hasRunning || !activities.runIDs.isEmpty,
                           files: shelfHasFiles, clipboard: clipboardHasPins, sleep: media?.sleepTimer.schedule != nil,
                           dragging: fileDragActive, selection: selectedTab)
     }
@@ -91,7 +91,7 @@ extension NotchController {
         case .files: preferences?.showFiles != false
         case .clipboard: preferences?.showClipboard != false
         case .timer: countdown.active || clock.active || clock.alarmDate != nil || preferences?.showClock != false
-        case .transfers: transfers.hasRunning || !activities.running.isEmpty || preferences?.liveTransfers == true || selectedTab == .transfers
+        case .transfers: transfers.hasRunning || !activities.runIDs.isEmpty || preferences?.liveTransfers == true || selectedTab == .transfers
         }
     }
     var visibleTabs: [IslandTab] {
@@ -138,8 +138,8 @@ extension NotchController {
             _ = shelf.files
             _ = shelf.systemUIActive
             _ = clipboard.pins
-            _ = transfers.running
-            _ = activities.running
+            _ = transfers.runIDs
+            _ = activities.runIDs
             _ = countdown.state
             _ = clock.stopwatch.running
             _ = clock.ringing
