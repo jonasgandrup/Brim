@@ -1,5 +1,12 @@
 import Foundation
 
+/// A notice takes its width from the text. A normal pane takes its height
+/// from SwiftUI. The window and the pointer use the same sizing decision.
+enum IslandExpansion: Equatable {
+    case pane(height: CGFloat? = nil, singleJob: Bool = false)
+    case notice(width: CGFloat)
+}
+
 /// Camera clearance is measured separately from the visible activity on either side.
 struct IslandLayout {
     var cutoutWidth: CGFloat
@@ -10,9 +17,9 @@ struct IslandLayout {
             ? CGSize(width: cutoutWidth + 104, height: menuBarHeight)
             : CGSize(width: 196, height: 38)
     }
-    func surfaceSize(for presentation: IslandPresentation, reveal: Double = 1, notice: Bool = false, paneHeight: CGFloat? = nil, singleJob: Bool = false) -> CGSize {
+    func surfaceSize(for presentation: IslandPresentation, reveal: Double = 1, expansion: IslandExpansion = .pane()) -> CGSize {
         let camera = CGSize(width: cutoutWidth, height: menuBarHeight)
-        let target = presentation == .expanded ? (notice ? noticeSize : fittedSize(paneHeight, singleJob: singleJob)) : (presentation == .hidden && hasHardwareNotch ? camera : compactSize)
+        let target = presentation == .expanded ? size(for: expansion) : (presentation == .hidden && hasHardwareNotch ? camera : compactSize)
         guard hasHardwareNotch else { return target }
         let progress = min(1, max(0, reveal.isFinite ? reveal : 1))
         return CGSize(width: camera.width + (target.width - camera.width) * progress,
@@ -40,6 +47,14 @@ struct IslandLayout {
                       width: halfWidth * 2, height: open.height + Self.overshootRoom)
     }
     static let tabHeight: CGFloat = 24
+    static let tabGap: CGFloat = 8
+    static let paneHeaderHeight: CGFloat = 24
+    static let transferRowHeight: CGFloat = 52
+    static let transferGap: CGFloat = 6
+
+    static func transferListHeight(tabs: Bool, history: Bool) -> CGFloat {
+        paneMaxHeight - (tabs ? tabHeight + tabGap : 0) - (history ? paneHeaderHeight + transferGap : 0)
+    }
     func tabStrip(in frame: CGRect) -> CGRect {
         CGRect(x: frame.minX + Self.paneInset, y: frame.maxY - headerHeight - Self.paneTopGap - Self.tabHeight,
                width: frame.width - 2 * Self.paneInset, height: Self.tabHeight)
@@ -47,7 +62,14 @@ struct IslandLayout {
     static let paneTopGap: CGFloat = 4
     static let paneBottomGap: CGFloat = 22
     /// A line of news only needs a line's worth of island, as on iPhone.
-    var noticeSize: CGSize { CGSize(width: max(340, compactSize.width), height: headerHeight + Self.noticeContentHeight + 18) }
+    func size(for expansion: IslandExpansion) -> CGSize {
+        switch expansion {
+        case .pane(let height, let singleJob): return fittedSize(height, singleJob: singleJob)
+        case .notice(let width):
+            return CGSize(width: min(expandedSize.width, max(240, compactSize.width, width.rounded(.up))),
+                          height: headerHeight + Self.noticeContentHeight + 18)
+        }
+    }
     static let noticeContentHeight: CGFloat = 44
     static let bubbleGap: CGFloat = 6
     var bubbleOffset: CGFloat { compactSize.height + Self.bubbleGap }
@@ -66,8 +88,8 @@ struct IslandLayout {
     /// The menu bar on a display without a notch.
     static let plainMenuBarHeight: CGFloat = 24
     var topGap: CGFloat { hasHardwareNotch ? 0 : 8 }
-    func frame(on screen: CGRect, expanded: Bool, notice: Bool = false, paneHeight: CGFloat? = nil, singleJob: Bool = false) -> CGRect {
-        let size = expanded ? (notice ? noticeSize : fittedSize(paneHeight, singleJob: singleJob)) : compactSize
+    func frame(on screen: CGRect, expanded: Bool, expansion: IslandExpansion = .pane()) -> CGRect {
+        let size = expanded ? self.size(for: expansion) : compactSize
         return CGRect(x: screen.midX - size.width / 2, y: screen.maxY - topGap - size.height, width: size.width, height: size.height)
     }
 }

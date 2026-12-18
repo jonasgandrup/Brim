@@ -101,8 +101,8 @@ import Testing
     let screen = CGRect(x: -1600, y: 120, width: 1600, height: 900)
     for notched in [true, false] {
         let layout = IslandLayout(cutoutWidth: 190, menuBarHeight: 32, hasHardwareNotch: notched)
-        let frame = layout.frame(on: screen, expanded: true, paneHeight: 84, singleJob: true)
-        #expect(frame.size == layout.surfaceSize(for: .expanded, paneHeight: 84, singleJob: true))
+        let frame = layout.frame(on: screen, expanded: true, expansion: .pane(height: 84, singleJob: true))
+        #expect(frame.size == layout.surfaceSize(for: .expanded, expansion: .pane(height: 84, singleJob: true)))
         #expect(frame.width == 344 && frame.midX == screen.midX)
         #expect(layout.panelFrame(on: screen).contains(frame))
         let strip = layout.tabStrip(in: frame)
@@ -111,4 +111,37 @@ import Testing
     }
     let wide = IslandLayout(cutoutWidth: 275, menuBarHeight: 36, hasHardwareNotch: true)
     #expect(wide.fittedSize(84, singleJob: true).width >= wide.compactSize.width)
+}
+
+@Test func quickMenuBarCrossingsGetMoreTimeToLeave() {
+    var hover = HoverIntent()
+    _ = hover.moved(to: .zero, at: 1)
+    _ = hover.moved(to: CGPoint(x: 80, y: 1), at: 1.03)
+    #expect(hover.fastApproach && hover.delay > HoverIntent.dwell)
+    _ = hover.moved(to: CGPoint(x: 100, y: 1), at: 1.3)
+    #expect(!hover.fastApproach && hover.delay == HoverIntent.dwell)
+    hover.spend()
+    let ignored = hover.moved(to: .zero, at: 1.4)
+    #expect(!ignored)
+}
+
+@Test func hidingAndLockingTakePriorityOverDesktopTransitions() {
+    #expect(IslandAvailability(locked: true, hiddenByUser: true, transitioning: true) == .locked)
+    #expect(IslandAvailability(locked: false, hiddenByUser: true, transitioning: true) == .hiddenByUser)
+    #expect(IslandAvailability(locked: false, hiddenByUser: false, transitioning: true) == .desktopMoving)
+    #expect(IslandAvailability(locked: false, hiddenByUser: false, transitioning: false) == .ready)
+}
+
+@Test func noticeWidthIsBoundedAndMatchesPointerGeometry() {
+    let screen = CGRect(x: 0, y: 0, width: 1400, height: 900)
+    for notched in [true, false] {
+        let layout = IslandLayout(cutoutWidth: 190, menuBarHeight: 32, hasHardwareNotch: notched)
+        for width: CGFloat in [15, 320, 379.2, 900] {
+            let mode = IslandExpansion.notice(width: width)
+            let size = layout.surfaceSize(for: .expanded, expansion: mode)
+            #expect(size == layout.frame(on: screen, expanded: true, expansion: mode).size)
+            #expect(size.width >= layout.compactSize.width && size.width <= layout.expandedSize.width)
+            #expect(size.width == min(408, max(240, layout.compactSize.width, width.rounded(.up))))
+        }
+    }
 }

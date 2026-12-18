@@ -19,6 +19,6 @@ struct IslandPaneHeader<Actions: View>: View {
                 .font(.system(size: 10)).buttonStyle(.plain)
         }
         .foregroundStyle(.secondary)
-        .frame(height: 24)
+        .frame(height: IslandLayout.paneHeaderHeight)
     }
 }

@@ -203,4 +203,19 @@ struct IslandFeedback {
     let symbol: String
     let tint: Color
     let content: Content
+    let noticeWidth: CGFloat?
+
+    @MainActor init(text: String, symbol: String, tint: Color, content: Content) {
+        self.text = text
+        self.symbol = symbol
+        self.tint = tint
+        self.content = content
+        // Measure once when the notice arrives, never in the pointer path.
+        if case .notice(let action) = content {
+            let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+            let label = (text as NSString).size(withAttributes: [.font: font]).width
+            let button = action.map { ($0.title as NSString).size(withAttributes: [.font: font]).width + 60 } ?? 0
+            noticeWidth = 2 * IslandLayout.paneInset + 36 + 24 + label + button
+        } else { noticeWidth = nil }
+    }
 }

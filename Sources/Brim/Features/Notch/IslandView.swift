@@ -28,15 +28,15 @@ struct IslandView: View {
     /// Retracting into the camera stays exact: a bounce there would show the hardware cutout.
     private var surfaceAnimation: Animation {
         switch controller.presentation {
-        case .expanded: IslandStyle.open
+        case .expanded: controller.quickOpen ? .spring(duration: 0.34, bounce: 0.12) : IslandStyle.open
         case .compact: IslandStyle.settle
         case .hidden: .smooth(duration: 0.22)
         }
     }
     var body: some View {
-        let base = layout.surfaceSize(for: controller.presentation, reveal: controller.surfaceReveal, notice: controller.showsNotice, paneHeight: controller.paneHeight, singleJob: controller.singleJob)
+        let base = layout.surfaceSize(for: controller.presentation, reveal: controller.surfaceReveal, expansion: controller.expansion)
         let notice = controller.showsNotice
-        let paneWidth = notice ? layout.noticeSize.width : layout.fittedSize(nil, singleJob: controller.singleJob).width
+        let paneWidth = layout.size(for: controller.expansion).width
         let swell = controller.hoverSwell && !reduceMotion
         let size = CGSize(width: base.width + (swell ? 8 : 0), height: base.height + (swell ? 2 : 0))
         // Keep the detached circle stationary as the main surface swells under the pointer.
@@ -97,7 +97,7 @@ struct IslandView: View {
         .foregroundStyle(.white).preferredColorScheme(.dark)
         .opacity(!layout.hasHardwareNotch && controller.presentation == .hidden ? 0 : 1)
         .animation(reduceMotion || controller.surfaceAnimationsSuppressed ? nil : surfaceAnimation, value: controller.presentation)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.28, extraBounce: 0.04), value: controller.showsNotice)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.28, extraBounce: 0.04), value: controller.feedback?.noticeWidth)
         .animation(reduceMotion || !controller.expanded ? nil : IslandStyle.resize, value: controller.paneHeight)
         .animation(reduceMotion || !controller.expanded ? nil : IslandStyle.resize, value: controller.singleJob)
         .animation(reduceMotion ? nil : IslandStyle.quick, value: controller.hud)
@@ -129,7 +129,7 @@ struct IslandView: View {
     // MARK: Expanded
 
     private var expandedPane: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: IslandLayout.tabGap) {
             if controller.feedback == nil && controller.visibleTabs.count > 1 {
                 IslandTabBar(selection: $controller.selectedTab,
                              tabs: IslandTabBar.items(for: controller.visibleTabs, downloads: preferences.liveTransfers || controller.transfers.hasRunning))
@@ -152,7 +152,8 @@ struct IslandView: View {
         case .timer: IslandClockView(clock: controller.clock, timer: controller.countdown, calendar: controller.calendar)
         case .transfers:
             TransfersPaneView(transfers: controller.transfers, activities: controller.activities, enabled: preferences.liveTransfers, enable: { controller.connectTransfers() },
-                              addToShelf: controller.shows(.files) ? { (url: URL) in controller.shelf.add([url]); controller.selectedTab = .files } : nil)
+                              addToShelf: controller.shows(.files) ? { (url: URL) in controller.shelf.add([url]); controller.selectedTab = .files } : nil,
+                              showsTabs: controller.visibleTabs.count > 1)
         case .music:
             if media.source == nil || !preferences.mediaEnabled {
                 // Nothing playing: a calm glance at the time, the next event and the battery instead of an empty player.

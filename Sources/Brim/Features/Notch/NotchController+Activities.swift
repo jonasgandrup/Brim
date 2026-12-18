@@ -33,20 +33,22 @@ extension NotchController {
 
     func refreshDismissal() {
         guard activitiesDismissed else { return }
-        activityLifecycle.dismissal.update(activityIdentities)
+        var updated = activityLifecycle.dismissal
+        updated.update(activityIdentities)
+        if updated != activityLifecycle.dismissal { activityLifecycle.dismissal = updated }
     }
 
-    var activityIdentities: Set<String> {
-        var kinds: Set<String> = []
-        if mediaVisible, let source = media?.source { kinds.insert("media:" + source) }
-        if countdown.active { kinds.insert("timer") }
-        if clock.stopwatch.running { kinds.insert("stopwatch") }
-        if clock.ringing { kinds.insert("alarm") }
-        for transfer in transfers.running { kinds.insert("job:" + transfer.runID.uuidString) }
-        for activity in activities.running { kinds.insert("job:" + activity.runID.uuidString) }
-        if media?.sleepTimer.schedule != nil { kinds.insert("sleep") }
-        if shelfHasFiles { kinds.insert("files") }
-        if clipboardHasPins { kinds.insert("clipboard") }
+    var activityIdentities: Set<ActivityIdentity> {
+        var kinds: Set<ActivityIdentity> = []
+        if mediaVisible, let source = media?.source { kinds.insert(.media(source)) }
+        if countdown.active { kinds.insert(.timer) }
+        if clock.stopwatch.running { kinds.insert(.stopwatch) }
+        if clock.ringing { kinds.insert(.alarm) }
+        for transfer in transfers.running { kinds.insert(.job(transfer.id)) }
+        for activity in activities.running { kinds.insert(.job(activity.runID)) }
+        if media?.sleepTimer.schedule != nil { kinds.insert(.sleep) }
+        if shelfHasFiles { kinds.insert(.files) }
+        if clipboardHasPins { kinds.insert(.clipboard) }
         return kinds
     }
 

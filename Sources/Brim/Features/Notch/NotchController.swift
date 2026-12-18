@@ -85,6 +85,7 @@ final class NotchController {
     var panel: NSPanel? { windowHost.panel }
     var displayFrame: CGRect? { windowHost.displayFrame }
     private var collapseTask: Task<Void, Never>?
+    private(set) var quickOpen = false
     private var hoverTask: Task<Void, Never>?
     private var observers: [NSObjectProtocol] = []
     private var keyMonitor: Any?
@@ -192,8 +193,11 @@ final class NotchController {
          "tucked": tuckedAway, "suspended": suspended, "panelVisible": panel?.isVisible ?? false]
     }
     #endif
+    var availability: IslandAvailability {
+        IslandAvailability(locked: suspended, hiddenByUser: presentationMode, transitioning: transitioning)
+    }
     var presentation: IslandPresentation {
-        if suspended || transitioning || presentationMode { return .hidden }
+        guard availability == .ready else { return .hidden }
         if wingsAside && !expanded { return .hidden }
         return .resolve(expanded: expanded, activities: compactActivities,
                         hasFeedback: hud != nil || feedback != nil, dismissed: activitiesDismissed)
@@ -208,9 +212,13 @@ final class NotchController {
         displayedTab == .transfers && feedback == nil && !dropTargeted && transfers.recent.isEmpty
             && transfers.running.count + activities.running.count == 1
     }
+    var expansion: IslandExpansion {
+        if expanded, let width = feedback?.noticeWidth { return .notice(width: width) }
+        return .pane(height: paneHeight, singleJob: singleJob)
+    }
     var surfaceFrame: CGRect? {
         guard presentation != .hidden, let displayFrame else { return nil }
-        return layout.frame(on: displayFrame, expanded: expanded, notice: showsNotice, paneHeight: paneHeight, singleJob: singleJob)
+        return layout.frame(on: displayFrame, expanded: expanded, expansion: expansion)
     }
     var ignoresMouseEvents: Bool { panel?.ignoresMouseEvents ?? true }
 
@@ -389,7 +397,7 @@ final class NotchController {
     }
     /// With nothing showing, the bare camera housing can still be hovered or clicked to open the island.
     private var idleHoverAllowed: Bool {
-        !suspended && !transitioning && !presentationMode && (preferences?.openWhenIdle != false || mediaHiddenForItsApp || activitiesDismissed)
+        availability == .ready && (preferences?.openWhenIdle != false || mediaHiddenForItsApp || activitiesDismissed)
     }
     func containsPointer(_ point: CGPoint) -> Bool {
         if presentation == .hidden {
@@ -402,11 +410,11 @@ final class NotchController {
     }
     func updateInteraction(scheduleHover: Bool = true, at location: CGPoint? = nil) {
         let point = location ?? previewPointer ?? NSEvent.mouseLocation
-        let interactive = !suspended && !presentationMode && !transitioning
+        let interactive = availability == .ready
         pointer.updateClearance(at: point, layout: layout, displayFrame: displayFrame,
                                 eligible: interactive && !expanded && !fileDragActive && (wingsAside || presentation == .compact),
                                 hasBubble: hud == nil && compactActivities.bubble != nil, readItems: menuBarItemsReader)
-        windowHost.update(presentation, hideImmediately: suspended || presentationMode)
+        windowHost.update(presentation, hideImmediately: availability.hideImmediately)
         guard let panel else { pointer.reset(); desktopMotion.setWanted(false); return }
         let inside = interactive && containsPointer(point)
         if !inside { hoverIntent.left() }
@@ -419,11 +427,11 @@ final class NotchController {
         else if pointerInside != inside { if inside { pointerInside = true } else { hover(false) } }
         pointer.track(sensorFrame, below: panel, continuous: interactive && (pointerInside || expanded || wingsAside))
         // Only an island on screen has anything to tuck away when the desktop slides.
-        desktopMotion.setWanted(!suspended && !presentationMode && (presentation != .hidden || transitioning))
+        desktopMotion.setWanted(!availability.hideImmediately && (presentation != .hidden || transitioning))
     }
     /// Where the pointer can reach the island: the camera housing while it's hidden, otherwise the island itself.
     private var sensorFrame: CGRect? {
-        guard !suspended, !presentationMode, !transitioning, let displayFrame else { return nil }
+        guard availability == .ready, let displayFrame else { return nil }
         if presentation == .hidden { return idleHoverAllowed ? layout.idleHoverFrame(on: displayFrame) : nil }
         guard let frame = surfaceFrame else { return nil }
         return bubbleFrame.map(frame.union) ?? frame
@@ -491,15 +499,16 @@ final class NotchController {
         }
         updateInteraction(scheduleHover: false)
     }
-    func setExpanded(_ value: Bool) {
+    func setExpanded(_ value: Bool, fastApproach: Bool = false) {
         collapseTask?.cancel(); hoverTask?.cancel(); hoverTask = nil
-        guard panel != nil, !(transitioning || presentationMode || suspended) || !value, value != expanded else { return }
+        guard panel != nil, availability == .ready || !value, value != expanded else { return }
         // One SwiftUI animation owns the shape, content and opacity. No NSWindow animator or I/O here.
         if !value { paneTask?.cancel(); displayedTab = selectedTab; paneOpacity = 1 }
         if value { hudTask?.cancel(); hud = nil }
         // A section that was turned off can't be opened; go to what's happening instead.
         if value && !visibleTabs.contains(selectedTab) { selectedTab = contextTab() }
         if !value { hoverIntent.spend() } else { activityLifecycle.dismissal.reset() }
+        quickOpen = value && fastApproach
         expanded = value
         updateInteraction(scheduleHover: false)
     }
@@ -513,21 +522,27 @@ final class NotchController {
             return
         }
         // A held button means a selection or a dragged tab that happens to pass by, not a pause on the island.
-        guard !presentationMode, !transitioning, !suspended, preferences?.hoverToExpand == true, !expanded, NSEvent.pressedMouseButtons == 0 else {
+        guard availability == .ready, systemMenuDepth == 0, preferences?.hoverToExpand == true, !expanded, NSEvent.pressedMouseButtons == 0 else {
             hoverTask?.cancel(); hoverTask = nil
             return
         }
         guard hoverIntent.moved(to: point ?? previewPointer ?? NSEvent.mouseLocation) else { return }
         hoverTask?.cancel()
+        let delay = hoverIntent.delay
+        let fast = hoverIntent.fastApproach
+        let target = contextTab(at: point ?? previewPointer ?? NSEvent.mouseLocation)
         hoverTask = Task { [weak self] in
-            try? await Task.sleep(for: HoverIntent.dwell)
+            try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self else { return }
             self.hoverTask = nil
             let point = self.previewPointer ?? NSEvent.mouseLocation
-            guard !self.expanded, !self.suspended, self.preferences?.hoverToExpand == true,
-                  NSEvent.pressedMouseButtons == 0, self.containsPointer(point) else { return }
-            self.selectActivity(self.contextTab(at: point))
-            self.setExpanded(true)
+            guard !self.expanded, self.availability == .ready, self.systemMenuDepth == 0, self.preferences?.hoverToExpand == true,
+                  NSEvent.pressedMouseButtons == 0, self.containsPointer(point), self.contextTab(at: point) == target else {
+                self.hoverIntent.left()
+                return
+            }
+            self.selectActivity(target)
+            self.setExpanded(true, fastApproach: fast)
         }
     }
     func collapseAfterDelay(seconds: Double = 0.06) {

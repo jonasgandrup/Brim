@@ -576,3 +576,49 @@ private func coverPNG(side: Int) throws -> Data {
     #expect(media.artwork != nil)
     media.stop()
 }
+
+@Test @MainActor func playerDiscoveryCannotPublishAfterStopOrAfterANewerResult() async {
+    let media = MediaService()
+    defer { media.stop() }
+    // A second discovery completes while the first one is suspended.
+    media.playersReader = {
+        media.playersReader = { [playerB] }
+        await media.refreshPlayers()
+        return [playerA]
+    }
+    await media.refreshPlayers()
+    #expect(media.players == [playerB])
+    media.playersReader = { [weak media] in
+        media?.stop()
+        return [playerA]
+    }
+    await media.refreshPlayers()
+    #expect(media.players.isEmpty)
+}
+
+@Test @MainActor func missingSystemFeedRespectsAutomationAccessDuringFallback() async {
+    let media = MediaService()
+    defer { media.stop() }
+    media.playersReader = { [] }
+    media.snapshotReader = { nil }
+    var reads = 0
+    media.automationReader = { _ in
+        reads += 1
+        return PlayerSnapshot(source: "com.apple.Music", title: "Native", artist: "Test", playing: true, artwork: nil)
+    }
+    media.refresh()
+    await settled(media)
+    #expect(reads == 0 && media.source == nil)
+    media.playerAccess = true
+    media.refresh()
+    await settled(media)
+    #expect(reads == 1 && media.title == "Native")
+    media.gapAllowance = 0
+    media.automationReader = { [weak media] _ in
+        media?.playerAccess = false
+        return PlayerSnapshot(source: "com.apple.Music", title: "Stale", artist: "Test", playing: true, artwork: nil)
+    }
+    media.refresh()
+    await settled(media)
+    #expect(media.source == nil && media.title != "Stale")
+}

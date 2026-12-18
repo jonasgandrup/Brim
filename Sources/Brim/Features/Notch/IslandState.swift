@@ -8,15 +8,41 @@ struct HoverIntent {
     static let stillRadius: CGFloat = 10
     private var anchor: CGPoint?
     private var spent = false
+    private var anchorTime: TimeInterval?
+    private(set) var delay = Self.dwell
+    private(set) var fastApproach = false
     /// True when the rest timer should start over from this point.
-    mutating func moved(to point: CGPoint) -> Bool {
+    mutating func moved(to point: CGPoint, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         guard !spent else { return false }
-        if let anchor, hypot(point.x - anchor.x, point.y - anchor.y) <= Self.stillRadius { return false }
+        if let anchor, let anchorTime {
+            let distance = hypot(point.x - anchor.x, point.y - anchor.y)
+            guard distance > Self.stillRadius else { return false }
+            let elapsed = now - anchorTime
+            fastApproach = elapsed > 0 && distance / elapsed > 900
+        } else { fastApproach = false }
+        // Give fast passes across the menu bar more time to leave.
+        delay = fastApproach ? .milliseconds(390) : Self.dwell
+        anchorTime = now
         anchor = point
         return true
     }
     mutating func spend() { anchor = nil; spent = true }
     mutating func left() { anchor = nil; spent = false }
+}
+
+/// Blocking reasons can overlap. Derive a single policy from them so releasing
+/// one (for example unlocking) cannot override another (a presentation).
+enum IslandAvailability {
+    case ready, locked, hiddenByUser, desktopMoving
+
+    init(locked: Bool, hiddenByUser: Bool, transitioning: Bool) {
+        if locked { self = .locked }
+        else if hiddenByUser { self = .hiddenByUser }
+        else if transitioning { self = .desktopMoving }
+        else { self = .ready }
+    }
+
+    var hideImmediately: Bool { self == .locked || self == .hiddenByUser }
 }
 
 enum IslandPresentation: Equatable {
@@ -56,14 +82,17 @@ enum DesktopTransitionPhase: Equatable {
     case revealing
 }
 
-/// Trackpad gestures on the compact island, in the direction the fingers move whatever the scrolling setting.
+enum ActivityIdentity: Hashable {
+    case media(String), timer, stopwatch, alarm, job(UUID), sleep, files, clipboard
+}
+
 /// A swipe hides what's on the island, as on iPhone, until something it wasn't showing arrives. What was hidden
 /// may come and go without bringing the island back; once nothing is left, the next thing to start shows as usual.
 struct ActivityDismissal: Equatable {
-    private var hidden: Set<String>?
+    private var hidden: Set<ActivityIdentity>?
     var active: Bool { hidden != nil }
-    mutating func dismiss(_ current: Set<String>) { hidden = current }
-    mutating func update(_ current: Set<String>) {
+    mutating func dismiss(_ current: Set<ActivityIdentity>) { hidden = current }
+    mutating func update(_ current: Set<ActivityIdentity>) {
         guard let hidden else { return }
         if current.isEmpty || !current.isSubset(of: hidden) { self.hidden = nil }
     }
