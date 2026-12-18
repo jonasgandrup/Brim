@@ -95,7 +95,7 @@ import Testing
 
 /// Optional local measurement. Timing is diagnostic only, never a pass/fail threshold.
 @Test func measureDownloadProgressReads() async throws {
-    guard ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" else { return }
+    guard ProcessInfo.processInfo.environment["BRIM_PROFILE_TRANSFERS"] == "1" else { return }
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
