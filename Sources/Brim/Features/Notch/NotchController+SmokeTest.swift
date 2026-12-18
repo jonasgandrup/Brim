@@ -174,7 +174,7 @@ extension NotchController {
             smoke.activityChecks["dualActivityPreviewRendered"] = await capturePanel(named: "dual-activities-compact.png", in: directory)
             mediaVisible = false
             try? await Task.sleep(for: .milliseconds(300))
-            smoke.activityChecks["pausedMediaLeavesTimerInIsland"] = presentation == .compact && !hasDualActivities && !showsActivityBubble && compactLeadingTab == .timer
+            smoke.activityChecks["pausedMediaLeavesTimerInIsland"] = presentation == .compact && !showsActivityBubble && compactTab == .timer
             _ = await capturePanel(named: "timer-over-paused-media.png", in: directory)
             mediaVisible = true
             openCompactActivity(.music)

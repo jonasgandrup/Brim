@@ -1,22 +1,4 @@
-import SwiftUI
-import AppKit
-
-extension NSWindow {
-    /// The window server's ID, or nil before the window has one. `windowNumber` is negative until a
-    /// window is first shown, and converting that to `CGWindowID` traps.
-    var windowID: CGWindowID? { windowNumber > 0 ? CGWindowID(exactly: windowNumber) : nil }
-}
-
-class FloatingPanel: NSPanel {
-    override var canBecomeKey: Bool { false }
-    override var canBecomeMain: Bool { false }
-}
-
-final class IslandPanel: FloatingPanel {
-    override var canBecomeKey: Bool { true }
-}
-
-enum IslandTab { case music, files, clipboard, timer, transfers }
+import Foundation
 
 /// Camera clearance is measured separately from the visible activity on either side.
 struct IslandLayout {
@@ -47,8 +29,9 @@ struct IslandLayout {
     static let overshootRoom: CGFloat = 24
     func panelFrame(on screen: CGRect) -> CGRect {
         let open = frame(on: screen, expanded: true)
-        return CGRect(x: open.minX - Self.overshootRoom, y: open.minY - Self.overshootRoom,
-                      width: open.width + Self.overshootRoom * 2, height: open.height + Self.overshootRoom)
+        let halfWidth = max(open.width / 2, compactSize.width / 2 + bubbleOffset) + Self.overshootRoom
+        return CGRect(x: screen.midX - halfWidth, y: open.minY - Self.overshootRoom,
+                      width: halfWidth * 2, height: open.height + Self.overshootRoom)
     }
     static let paneTopGap: CGFloat = 4
     static let paneBottomGap: CGFloat = 22
@@ -56,6 +39,11 @@ struct IslandLayout {
     var noticeSize: CGSize { CGSize(width: max(340, compactSize.width), height: headerHeight + Self.noticeContentHeight + 18) }
     static let noticeContentHeight: CGFloat = 44
     static let bubbleGap: CGFloat = 6
+    var bubbleOffset: CGFloat { compactSize.height + Self.bubbleGap }
+    func bubbleFrame(on screen: CGRect) -> CGRect {
+        let compact = frame(on: screen, expanded: false)
+        return CGRect(x: compact.maxX + Self.bubbleGap, y: compact.minY, width: compact.height, height: compact.height)
+    }
     var headerHeight: CGFloat { hasHardwareNotch ? menuBarHeight : 38 }
     func idleHoverFrame(on screen: CGRect) -> CGRect {
         // Exactly the camera housing: browser tabs and menus sit right beside and below it. Without a notch, the
@@ -74,6 +62,9 @@ struct IslandLayout {
 }
 
 enum IslandHitRegion {
+    static func containsBubble(_ point: CGPoint, frame: CGRect) -> Bool {
+        contains(point, frame: frame, radius: frame.height / 2, roundedTop: true)
+    }
     static func contains(_ point: CGPoint, frame: CGRect, radius: CGFloat, roundedTop: Bool) -> Bool {
         // A pointer thrown at the top of the screen sits on its very edge, which a rectangle doesn't count as inside.
         let point = CGPoint(x: point.x, y: point.y == frame.maxY ? frame.maxY - 0.5 : point.y)
@@ -89,39 +80,6 @@ enum IslandHitRegion {
         else { return true }
         return pow(point.x - centerX, 2) + pow(point.y - centerY, 2) <= r * r
     }
-}
-
-/// Selects the display whose window the user is working in, from on-screen window bounds.
-/// Bounds need no Screen Recording permission; titles and contents are never read.
-enum ActiveDisplay {
-    static func frontWindowBounds(pid: pid_t) -> CGRect? {
-        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
-        for window in windows {
-            guard (window[kCGWindowOwnerPID as String] as? pid_t) == pid, (window[kCGWindowLayer as String] as? Int) == 0,
-                  let bounds = window[kCGWindowBounds as String] as? NSDictionary,
-                  let rect = CGRect(dictionaryRepresentation: bounds), rect.width > 40, rect.height > 40 else { continue }
-            return rect
-        }
-        return nil
-    }
-    /// Converts a Quartz window rectangle (top-left origin) to AppKit space and picks the display it covers most.
-    static func frame(for windowBounds: CGRect, in frames: [CGRect]) -> CGRect? {
-        guard let primary = frames.first else { return nil }
-        let flipped = CGRect(x: windowBounds.minX, y: primary.maxY - windowBounds.maxY, width: windowBounds.width, height: windowBounds.height)
-        let best = frames.max { $0.intersection(flipped).area < $1.intersection(flipped).area }
-        return best.flatMap { $0.intersects(flipped) ? $0 : nil }
-    }
-    static func current() -> NSScreen? {
-        let screens = NSScreen.screens
-        if let app = NSWorkspace.shared.frontmostApplication, let bounds = frontWindowBounds(pid: app.processIdentifier),
-           let frame = frame(for: bounds, in: screens.map(\.frame)) { return screens.first { $0.frame == frame } }
-        let mouse = NSEvent.mouseLocation
-        return screens.first { $0.frame.contains(mouse) }
-    }
-}
-
-private extension CGRect {
-    var area: CGFloat { isNull ? 0 : width * height }
 }
 
 /// Where a dragged file lands: the shelf (left half) or AirDrop (right half).

@@ -1,8 +1,8 @@
 import SwiftUI
 import AVKit
 
-struct MediaPlayerControls: View {
-    @Bindable var media: MediaService
+struct PlayerMenu: View {
+    let media: MediaService
     var body: some View {
         Menu {
             Section("Player") {
@@ -33,6 +33,12 @@ struct MediaPlayerControls: View {
         }.menuStyle(.borderlessButton).fixedSize().disabled(media.commandPending)
             .help(media.pinnedPlayer == nil ? "Choose and pin a player" : "Player pinned · choose Automatic to follow macOS")
             .accessibilityLabel("Player picker")
+    }
+}
+
+struct SleepTimerMenu: View {
+    let media: MediaService
+    var body: some View {
         Menu {
             if let schedule = media.sleepTimer.schedule {
                 Text(schedule.endOfTrack ? "Pause \(schedule.player.name) at end of track" : "Pause \(schedule.player.name) in \(MediaTimeline.label(media.sleepTimer.remaining))")

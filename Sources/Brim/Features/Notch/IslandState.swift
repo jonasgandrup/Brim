@@ -1,5 +1,4 @@
-import SwiftUI
-import AppKit
+import Foundation
 
 /// Tells a pointer resting on the island from one passing through or brushing its edge on the way to a tab.
 /// The rest timer restarts whenever the pointer really moves, and once the island has opened and closed
@@ -22,10 +21,20 @@ struct HoverIntent {
 
 enum IslandPresentation: Equatable {
     case hidden, compact, expanded
-    static func resolve(expanded: Bool, mediaEnabled: Bool, playing: Bool, hasSource: Bool, hasFeedback: Bool) -> Self {
+    static func resolve(expanded: Bool, activities: CompactActivities, hasFeedback: Bool, dismissed: Bool) -> Self {
         if expanded { return .expanded }
-        return hasFeedback || (mediaEnabled && playing && hasSource) ? .compact : .hidden
+        if hasFeedback || activities.primary == .drag { return .compact }
+        return !dismissed && activities.primary != nil ? .compact : .hidden
     }
+}
+
+/// A pause can briefly keep the current player visible. Losing its source or disabling media can't.
+struct MediaVisibilityInput: Equatable {
+    let enabled: Bool
+    let playing: Bool
+    let hasSource: Bool
+    let stepsAside: Bool
+    var eligible: Bool { enabled && hasSource && !stepsAside }
 }
 
 /// Why the island is tucked into the camera: the desktop is sliding or zooming under it (a system gesture,
@@ -45,18 +54,6 @@ enum DesktopTransitionPhase: Equatable {
     case preparing
     /// Visible again at camera size; the grow-out spring runs once surface animations resume.
     case revealing
-}
-
-/// A brief compact-only readout, like the iPhone's volume indicator: an icon on one side, a level on the other.
-struct IslandHUD: Equatable {
-    var symbol: String
-    var tint: Color = .white
-    var label: String
-    /// Draws a battery and its percentage instead of the symbol.
-    var battery: Int?
-    var charging = false
-    /// What VoiceOver says.
-    var announcement: String { battery.map { String(localized: "\(label), \($0)%") } ?? label }
 }
 
 /// Trackpad gestures on the compact island, in the direction the fingers move whatever the scrolling setting.

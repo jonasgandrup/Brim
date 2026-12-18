@@ -105,7 +105,7 @@ extension NotchController {
         guard event.stage == 2, pressureStage < 2, gesturesEnabled, containsPointer(NSEvent.mouseLocation) else { return }
         forceClickedAt = ProcessInfo.processInfo.systemUptime
         feedbackTask?.cancel(); clearFeedback()
-        selectedTab = contextTab()
+        selectActivity(contextTab(at: NSEvent.mouseLocation))
         setExpanded(true)
     }
     // MARK: Keyboard

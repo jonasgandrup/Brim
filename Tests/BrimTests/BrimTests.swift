@@ -115,19 +115,6 @@ import Observation
     #expect(frame.midX == display.midX)
 }
 
-@Test func idleIslandDoesNotShowPlaceholderActivity() {
-    #expect(IslandPresentation.resolve(expanded: false, mediaEnabled: false, playing: false, hasSource: false, hasFeedback: false) == .hidden)
-    #expect(IslandPresentation.resolve(expanded: false, mediaEnabled: true, playing: false, hasSource: true, hasFeedback: false) == .hidden)
-    #expect(IslandPresentation.resolve(expanded: false, mediaEnabled: true, playing: true, hasSource: false, hasFeedback: false) == .hidden)
-    #expect(IslandPresentation.resolve(expanded: false, mediaEnabled: false, playing: true, hasSource: true, hasFeedback: false) == .hidden)
-}
-
-@Test func islandAppearsOnlyForPlaybackFeedbackOrAnExplicitOpen() {
-    #expect(IslandPresentation.resolve(expanded: false, mediaEnabled: true, playing: true, hasSource: true, hasFeedback: false) == .compact)
-    #expect(IslandPresentation.resolve(expanded: false, mediaEnabled: false, playing: false, hasSource: false, hasFeedback: true) == .compact)
-    #expect(IslandPresentation.resolve(expanded: true, mediaEnabled: false, playing: false, hasSource: false, hasFeedback: false) == .expanded)
-}
-
 @Test func hingeReportAndPhysicalClosingProgress() {
     #expect(HingeMotion.decode([1, 99, 0]) == 99)
     #expect(HingeMotion.decode([1, 181, 0]) == nil)
@@ -833,9 +820,11 @@ import Observation
     controller.countdown.start(seconds: 600)
     controller.clock.arm(at: Date().addingTimeInterval(3600))
     #expect(controller.countdown.active && controller.clock.alarmDate != nil)
+    controller.clock.toggleStopwatch()
     // With the island gone there'd be nothing to see them by, or to stop them with.
     controller.turnOff()
     #expect(!controller.countdown.active && controller.clock.alarmDate == nil)
+    #expect(!controller.clock.stopwatch.running)
 }
 
 @Test @MainActor func aSpeakerWithNoBatteryShowsWhereSoundPlays() throws {

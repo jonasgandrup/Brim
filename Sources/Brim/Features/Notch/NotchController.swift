@@ -121,7 +121,9 @@ final class NotchController {
     private var activityKinds: Set<String> {
         var kinds: Set<String> = []
         if mediaVisible, let source = media?.source { kinds.insert("media:" + source) }
-        if countdown.active || clock.active { kinds.insert("timer") }
+        if countdown.active { kinds.insert("timer") }
+        if clock.stopwatch.running { kinds.insert("stopwatch") }
+        if clock.ringing { kinds.insert("alarm") }
         if transfers.hasRunning || !activities.running.isEmpty { kinds.insert("transfers") }
         if media?.sleepTimer.schedule != nil { kinds.insert("sleep") }
         if shelfHasFiles { kinds.insert("files") }
@@ -135,7 +137,7 @@ final class NotchController {
         updateInteraction(scheduleHover: false)
     }
     func clickOpensApp(_ tab: IslandTab) -> Bool {
-        IslandClick.opensApp(tab: tab, hoverOpensIsland: preferences?.hoverToExpand == true, hasPlayer: media?.source != nil)
+        hud == nil && compactActivities.primary == .media && IslandClick.opensApp(tab: tab, hoverOpensIsland: preferences?.hoverToExpand == true, hasPlayer: media?.source != nil)
     }
     func clickCompactActivity(_ tab: IslandTab) {
         guard clickOpensApp(tab) else { openCompactActivity(tab); return }
@@ -160,7 +162,6 @@ final class NotchController {
     /// Read as the pointer arrives over a wing and kept until it leaves, so moving around there asks nothing further.
     @ObservationIgnored private var coveredByWings: [ClosedRange<CGFloat>]?
     var menuBarItemsReader: @MainActor (CGRect) -> [ClosedRange<CGFloat>] = { MenuBarClearance.itemSpans(on: $0) }
-    private struct MediaVisibilityInput: Equatable { let enabled: Bool; let playing: Bool; let hasSource: Bool; let stepsAside: Bool }
     private var lastMediaInput: MediaVisibilityInput?
     private var mediaExitTask: Task<Void, Never>?
     var onOpenSettings: () -> Void = {}
@@ -202,16 +203,24 @@ final class NotchController {
     private var mediaStepsAside: Bool { media?.stepsAside(forFrontApp: frontApp) == true }
     /// Media hidden only because its own app is in front. The bare notch stays a hover or click away from it.
     private var mediaHiddenForItsApp: Bool { preferences?.mediaEnabled == true && media?.playing == true && mediaStepsAside }
-    /// Only media actually on show shares the island: a paused track leaves the timer where you can read it.
-    var hasDualActivities: Bool { mediaVisible && countdown.active }
-    var compactLeadingTab: IslandTab { hasDualActivities ? .music : compactTab }
-    var compactTrailingTab: IslandTab { countdown.active || clock.active ? .timer : compactTab }
-    /// Two things at once, like the iPhone: media keeps the island and the timer moves to a bubble beside it.
-    var showsActivityBubble: Bool { presentation == .compact && hasDualActivities && hud == nil }
+    var compactActivities: CompactActivities {
+        CompactActivities(media: mediaVisible, countdown: countdown.active, stopwatch: clock.stopwatch.running,
+                          alarm: clock.ringing, transfers: transfers.hasRunning || !activities.running.isEmpty,
+                          files: shelfHasFiles, clipboard: clipboardHasPins, sleep: media?.sleepTimer.schedule != nil,
+                          dragging: fileDragActive, selection: selectedTab)
+    }
+    var transferProgress: Double? {
+        transfers.hasRunning ? TransferScan.combinedFraction(transfers.running) : activities.combinedProgress
+    }
+    var compactTab: IslandTab { compactActivities.primary?.tab ?? .music }
+    var activityBubble: CompactActivities.Bubble? {
+        guard presentation == .compact, hud == nil else { return nil }
+        return compactActivities.bubble
+    }
+    var showsActivityBubble: Bool { activityBubble != nil }
     var bubbleFrame: CGRect? {
-        guard showsActivityBubble, let frame = surfaceFrame else { return nil }
-        let side = layout.compactSize.height
-        return CGRect(x: frame.maxX + IslandLayout.bubbleGap, y: frame.maxY - side, width: side, height: side)
+        guard showsActivityBubble, let displayFrame else { return nil }
+        return layout.bubbleFrame(on: displayFrame)
     }
     /// A small swell under the pointer says the compact island can be clicked.
     var hoverSwell: Bool { pointerInside && !expanded && presentation == .compact }
@@ -234,18 +243,28 @@ final class NotchController {
     var clipboardHasPins: Bool { shows(.clipboard) && !clipboard.pins.isEmpty }
     /// What a plain open shows: the activity under the pointer, otherwise whatever is happening now.
     func contextTab(at location: CGPoint? = nil) -> IslandTab {
-        if let location, bubbleFrame?.contains(location) == true { return .timer }
-        return compactLeadingTab
+        if let location, let frame = bubbleFrame, IslandHitRegion.containsBubble(location, frame: frame),
+           let bubble = activityBubble { return bubble.tab }
+        return compactTab
     }
     /// Opens the island at what's happening now, rather than wherever it was last left.
     func openInContext() {
         guard !presentationMode else { return }
-        if !expanded { selectedTab = contextTab() }
+        if !expanded { selectActivity(contextTab()) }
         openFromMenu()
     }
     func openCompactActivity(_ tab: IslandTab) {
         guard !presentationMode, !recentlyForceClicked else { return }
-        selectedTab = tab; openFromMenu()
+        selectActivity(tab); openFromMenu()
+    }
+    /// The clock can have been left on a different mode while the timer kept running.
+    func selectActivity(_ tab: IslandTab) {
+        if tab == .timer {
+            if clock.ringing { clock.mode = .alarm }
+            else if countdown.active { clock.mode = countdown.focus == nil ? .timer : .focus }
+            else if clock.stopwatch.running { clock.mode = .stopwatch }
+        }
+        selectedTab = tab
     }
 
     // MARK: Desktop transitions
@@ -270,26 +289,12 @@ final class NotchController {
     #endif
     var presentation: IslandPresentation {
         if transitioning || presentationMode { return .hidden }
-        if expanded { return .expanded }
-        if wingsAside { return .hidden }
-        if dismissal.active && hud == nil && feedback == nil && !fileDragActive { return .hidden }
-        if fileDragActive || transfers.hasRunning || !activities.running.isEmpty || shelfHasFiles || clipboardHasPins || countdown.active
-            || clock.active || media?.sleepTimer.schedule != nil || hud != nil { return .compact }
-        return .resolve(expanded: expanded, mediaEnabled: preferences?.mediaEnabled == true,
-                        playing: mediaVisible, hasSource: media?.source != nil, hasFeedback: feedback != nil)
+        if wingsAside && !expanded { return .hidden }
+        return .resolve(expanded: expanded, activities: compactActivities,
+                        hasFeedback: hud != nil || feedback != nil, dismissed: dismissal.active)
     }
     /// Feedback that's only words: pictures and accessory cards still get the full island.
     var showsNotice: Bool { expanded && feedback != nil && feedbackImage == nil && feedbackDevice == nil }
-    var compactTab: IslandTab {
-        if countdown.active || clock.active { return .timer }
-        if transfers.hasRunning || !activities.running.isEmpty { return .transfers }
-        if selectedTab == .files && shelfHasFiles { return .files }
-        if selectedTab == .clipboard && clipboardHasPins { return .clipboard }
-        if preferences?.mediaEnabled == true && mediaVisible { return .music }
-        if shelfHasFiles { return .files }
-        if clipboardHasPins { return .clipboard }
-        return .music
-    }
     var surfaceFrame: CGRect? {
         guard presentation != .hidden, let displayFrame else { return nil }
         return layout.frame(on: displayFrame, expanded: expanded, notice: showsNotice, paneHeight: paneHeight)
@@ -515,8 +520,9 @@ final class NotchController {
         guard input != lastMediaInput else { return }
         lastMediaInput = input
         mediaExitTask?.cancel()
-        guard preferences?.mediaEnabled == true, media?.source != nil, !mediaStepsAside else { mediaVisible = false; return }
-        if media?.playing == true { mediaVisible = true; return }
+        guard input.eligible else { mediaVisible = false; return }
+        if input.playing { mediaVisible = true; return }
+        guard mediaVisible else { return }
         // Pausing settles the bars into dots and the island folds away a few seconds later, so a track change or a
         // stream catching up, which stop for a moment, never fold it away and back.
         mediaExitTask = Task { [weak self] in
@@ -535,7 +541,7 @@ final class NotchController {
             guard idleHoverAllowed, let displayFrame else { return false }
             return IslandHitRegion.contains(point, frame: layout.idleHoverFrame(on: displayFrame), radius: 0, roundedTop: false)
         }
-        if let bubble = bubbleFrame, IslandHitRegion.contains(point, frame: bubble, radius: bubble.height / 2, roundedTop: true) { return true }
+        if let bubble = bubbleFrame, IslandHitRegion.containsBubble(point, frame: bubble) { return true }
         guard let frame = surfaceFrame else { return false }
         return IslandHitRegion.contains(point, frame: frame, radius: expanded ? 34 : layout.compactSize.height / 2, roundedTop: !layout.hasHardwareNotch)
     }
@@ -564,9 +570,14 @@ final class NotchController {
             return
         }
         let frame = layout.frame(on: displayFrame, expanded: false)
-        let wings = MenuBarClearance.wings(of: frame, cutoutWidth: layout.cutoutWidth)
+        var wings = MenuBarClearance.wings(of: frame, cutoutWidth: layout.cutoutWidth)
+        // The circle can cover a status item too. Its footprint must stay known even while aside.
+        if hud == nil, compactActivities.bubble != nil {
+            let bubble = layout.bubbleFrame(on: displayFrame)
+            wings.append(bubble.minX...bubble.maxX)
+        }
         // The very top of the screen counts: that's where a pointer thrown at the menu bar lands.
-        guard point.y >= frame.minY, wings.contains(where: { $0.contains(point.x) }) else {
+        guard point.y >= frame.minY, point.y <= frame.maxY, wings.contains(where: { $0.contains(point.x) }) else {
             if wingsAside { wingsAside = false }
             coveredByWings = nil
             return
@@ -629,7 +640,7 @@ final class NotchController {
         dragPollTimer?.invalidate(); dragPollTimer = nil; fileDragActive = false; dropTargeted = false
         collapseTask?.cancel(); hoverTask?.cancel(); feedbackTask?.cancel(); hudTask?.cancel(); hud = nil
         panel?.orderOut(nil); panel = nil; displayFrame = nil
-        expanded = false; pointerInside = false; suspended = false; feedback = nil
+        expanded = false; pointerInside = false; suspended = false; clearFeedback(); hoverIntent.left()
         for observer in observers {
             NotificationCenter.default.removeObserver(observer)
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
@@ -643,11 +654,12 @@ final class NotchController {
         keyMonitor = nil; globalMouseMonitor = nil; localMouseMonitor = nil; pressureMonitor = nil
         watchPointer(false); sensor?.remove(); sensor = nil; edge = nil
     }
-    /// The island was turned off. Its timer and alarm go too: left running, they would go on where nobody can see or stop them.
+    /// Turning the island off stops its clock tools. A paused stopwatch keeps its laps.
     /// Quitting only stops the island, so a timer picks up again on relaunch.
     func turnOff() {
         stop()
         if countdown.active { countdown.cancel() }
+        if clock.stopwatch.running { clock.toggleStopwatch() }
         if clock.alarmDate != nil || clock.ringing { clock.cancelAlarm() }
     }
 
@@ -670,6 +682,8 @@ final class NotchController {
     }
     func rebuild() {
         idleHideTask?.cancel(); idleHideTask = nil
+        hoverTask?.cancel(); hoverTask = nil; hoverIntent.left()
+        wingsAside = false; coveredByWings = nil
         panel?.orderOut(nil); panel = nil; expanded = false; pointerInside = false
         guard let preferences, let status, let media, preferences.notchEnabled, let screen = targetScreen() else {
             // No display to show on: nothing should go on hit-testing or listening for the one that went away.
@@ -738,7 +752,10 @@ final class NotchController {
             try? await Task.sleep(for: HoverIntent.dwell)
             guard !Task.isCancelled, let self else { return }
             self.hoverTask = nil
-            if !self.expanded { self.selectedTab = self.contextTab(at: self.previewPointer ?? NSEvent.mouseLocation) }
+            let point = self.previewPointer ?? NSEvent.mouseLocation
+            guard !self.expanded, !self.suspended, self.preferences?.hoverToExpand == true,
+                  NSEvent.pressedMouseButtons == 0, self.containsPointer(point) else { return }
+            self.selectActivity(self.contextTab(at: point))
             self.setExpanded(true)
         }
     }

@@ -163,3 +163,15 @@ extension NotchController {
                              userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
 }
+
+/// A brief compact-only readout, like the iPhone's volume indicator: an icon on one side, a level on the other.
+struct IslandHUD: Equatable {
+    var symbol: String
+    var tint: Color = .white
+    var label: String
+    /// Draws a battery and its percentage instead of the symbol.
+    var battery: Int?
+    var charging = false
+    /// What VoiceOver says.
+    var announcement: String { battery.map { String(localized: "\(label), \($0)%") } ?? label }
+}
