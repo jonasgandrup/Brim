@@ -154,3 +154,34 @@ private struct PlayerLayout: View {
     pointer.stop()
     #expect(!pointer.wingsAside)
 }
+
+@Test @MainActor func displayChangesDetachTheOldPanelAndCannotReviveAStoppedIsland() throws {
+    _ = NSApplication.shared
+    guard !NSScreen.screens.isEmpty else { return }
+    let suite = "BrimDisplay.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let preferences = Preferences(defaults: defaults)
+    preferences.showOnExternal = true
+    preferences.notchEnabled = true
+    preferences.bluetoothBatteries = false
+    preferences.openWhenIdle = false
+    let island = NotchController()
+    let media = MediaService(defaults: defaults)
+    defer { island.stop(); media.stop() }
+    island.previewPointer = CGPoint(x: -9999, y: -9999)
+    island.start(preferences: preferences, status: SystemStatus(), media: media)
+    let original = try #require(island.panel)
+    #expect(original.collectionBehavior.contains(.fullScreenAuxiliary))
+    #expect(original.collectionBehavior.contains(.canJoinAllSpaces))
+    island.rebuild()
+    let replacement = try #require(island.panel)
+    #expect(replacement !== original)
+    #expect(original.contentView == nil && !original.isVisible)
+    #expect(island.ignoresMouseEvents)
+    island.stop()
+    // A display notification may already have queued a rebuild on the main actor.
+    island.rebuild()
+    #expect(island.panel == nil && island.displayFrame == nil)
+    #expect(replacement.contentView == nil)
+}

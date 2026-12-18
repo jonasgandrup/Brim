@@ -96,8 +96,8 @@ final class NotchController {
     private(set) var preferences: Preferences?
     private(set) var status: SystemStatus?
     private(set) var media: MediaService?
-    /// Whether media holds the compact island now. The smoke test sets it to preview playing and paused.
     let activityLifecycle = IslandActivityLifecycle()
+    /// Whether media holds the compact island now. The smoke test sets it to preview playing and paused.
     var mediaVisible: Bool {
         get { activityLifecycle.mediaVisible }
         set { activityLifecycle.mediaVisible = newValue }
@@ -402,12 +402,13 @@ final class NotchController {
     }
     func updateInteraction(scheduleHover: Bool = true, at location: CGPoint? = nil) {
         let point = location ?? previewPointer ?? NSEvent.mouseLocation
+        let interactive = !suspended && !presentationMode && !transitioning
         pointer.updateClearance(at: point, layout: layout, displayFrame: displayFrame,
-                                eligible: !expanded && !fileDragActive && (wingsAside || presentation == .compact),
+                                eligible: interactive && !expanded && !fileDragActive && (wingsAside || presentation == .compact),
                                 hasBubble: hud == nil && compactActivities.bubble != nil, readItems: menuBarItemsReader)
         windowHost.update(presentation, hideImmediately: suspended || presentationMode)
         guard let panel else { pointer.reset(); desktopMotion.setWanted(false); return }
-        let inside = !suspended && !presentationMode && !transitioning && containsPointer(point)
+        let inside = interactive && containsPointer(point)
         if !inside { hoverIntent.left() }
         // The window never resizes. Transparent space outside the animated surface passes through.
         let ignores = presentation == .hidden || !inside
@@ -416,7 +417,7 @@ final class NotchController {
         // A pointer found gone here has still left: the island closes as it would for the mouse event that's queued,
         // which will then find nothing changed.
         else if pointerInside != inside { if inside { pointerInside = true } else { hover(false) } }
-        pointer.track(sensorFrame, below: panel, continuous: pointerInside || expanded || wingsAside)
+        pointer.track(sensorFrame, below: panel, continuous: interactive && (pointerInside || expanded || wingsAside))
         // Only an island on screen has anything to tuck away when the desktop slides.
         desktopMotion.setWanted(!suspended && !presentationMode && (presentation != .hidden || transitioning))
     }
@@ -474,6 +475,8 @@ final class NotchController {
         rebuild()
     }
     func rebuild() {
+        // Screen notifications enqueue work on the main actor. stop() may have run since.
+        guard !observers.isEmpty else { return }
         swipe.begin(over: nil)
         windowHost.detach()
         hoverTask?.cancel(); hoverTask = nil; hoverIntent.left()
