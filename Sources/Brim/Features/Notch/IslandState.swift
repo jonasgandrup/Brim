@@ -86,3 +86,38 @@ enum IslandGesture {
     /// How far a sideways swipe travels before it counts, in either direction.
     static let hideTravel: CGFloat = 50
 }
+
+/// One command per two-finger gesture. Keep the initial target for the entire
+/// gesture so a notice disappearing mid-swipe cannot switch tabs underneath it.
+struct IslandSwipe {
+    enum Target: Equatable { case compact, notice, tabs }
+    enum Action: Equatable { case dismissActivities, dismissNotice, previous, next }
+    private var target: Target?
+    private var travel: CGFloat = 0
+
+    mutating func begin(over target: Target?) {
+        self.target = target
+        travel = 0
+    }
+
+    mutating func move(right: CGFloat, up: CGFloat, over current: Target?) -> Action? {
+        guard let target, current == target, abs(right) >= abs(up) else {
+            begin(over: nil)
+            return nil
+        }
+        travel += right
+        guard abs(travel) >= IslandGesture.hideTravel else { return nil }
+        self.target = nil
+        switch target {
+        case .compact: return .dismissActivities
+        case .notice: return .dismissNotice
+        case .tabs: return travel < 0 ? .next : .previous
+        }
+    }
+
+    static func adjacent(to selection: IslandTab, in tabs: [IslandTab], forward: Bool) -> IslandTab? {
+        guard !tabs.isEmpty else { return nil }
+        let index = tabs.firstIndex(of: selection) ?? 0
+        return tabs[(index + (forward ? 1 : tabs.count - 1)) % tabs.count]
+    }
+}

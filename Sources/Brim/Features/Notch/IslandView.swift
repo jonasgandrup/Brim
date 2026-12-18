@@ -6,6 +6,7 @@ struct IslandView: View {
     let status: SystemStatus
     let media: MediaService
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     @Namespace private var artworkSpace
     private var layout: IslandLayout { controller.layout }
     private var radius: CGFloat { controller.presentation == .hidden ? 9 : (controller.expanded ? 34 : layout.compactSize.height / 2) }
@@ -33,8 +34,9 @@ struct IslandView: View {
         }
     }
     var body: some View {
-        let base = layout.surfaceSize(for: controller.presentation, reveal: controller.surfaceReveal, notice: controller.showsNotice, paneHeight: controller.paneHeight)
+        let base = layout.surfaceSize(for: controller.presentation, reveal: controller.surfaceReveal, notice: controller.showsNotice, paneHeight: controller.paneHeight, singleJob: controller.singleJob)
         let notice = controller.showsNotice
+        let paneWidth = notice ? layout.noticeSize.width : layout.fittedSize(nil, singleJob: controller.singleJob).width
         let swell = controller.hoverSwell && !reduceMotion
         let size = CGSize(width: base.width + (swell ? 8 : 0), height: base.height + (swell ? 2 : 0))
         // Keep the detached circle stationary as the main surface swells under the pointer.
@@ -50,7 +52,7 @@ struct IslandView: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                         if !controller.showsNotice { controller.receivePaneHeight(height) }
                     }
-                    .frame(width: (notice ? layout.noticeSize : layout.expandedSize).width - 2 * IslandLayout.paneInset,
+                    .frame(width: paneWidth - 2 * IslandLayout.paneInset,
                            height: notice ? IslandLayout.noticeContentHeight : IslandLayout.paneMaxHeight, alignment: .top)
                     .padding(.top, layout.headerHeight + IslandLayout.paneTopGap)
                     .opacity(controller.expanded ? 1 : 0)
@@ -61,7 +63,18 @@ struct IslandView: View {
                     .accessibilityHidden(!controller.expanded)
             }
             .overlay(alignment: .topLeading) { morphingArtwork }
-        .background { IslandGlass(shape: surface) }
+        .background {
+            IslandGlass(shape: surface)
+            if expandedShowsArtwork, media.artwork != nil, contrast != .increased {
+                // Leave the camera housing completely black. The tint is sampled once per cover.
+                RadialGradient(colors: [media.artworkTint.mixed(fromGray: 0.6, by: 1).opacity(0.23), .clear],
+                               center: UnitPoint(x: 0.14, y: 0.39), startRadius: 0, endRadius: 196)
+                    .padding(.top, layout.headerHeight)
+                    .opacity(controller.paneOpacity)
+                    .animation(reduceMotion ? nil : IslandStyle.standard, value: media.artworkTint)
+                    .allowsHitTesting(false)
+            }
+        }
         .clipShape(surface)
         // The island's own shape takes clicks; set before the activity bubble, which sits outside it and has its own.
         .contentShape(surface)
@@ -86,11 +99,12 @@ struct IslandView: View {
         .animation(reduceMotion || controller.surfaceAnimationsSuppressed ? nil : surfaceAnimation, value: controller.presentation)
         .animation(reduceMotion ? nil : .smooth(duration: 0.28, extraBounce: 0.04), value: controller.showsNotice)
         .animation(reduceMotion || !controller.expanded ? nil : IslandStyle.resize, value: controller.paneHeight)
+        .animation(reduceMotion || !controller.expanded ? nil : IslandStyle.resize, value: controller.singleJob)
         .animation(reduceMotion ? nil : IslandStyle.quick, value: controller.hud)
         .animation(reduceMotion ? nil : IslandStyle.quick, value: controller.hoverSwell)
         .animation(reduceMotion ? nil : IslandStyle.part, value: controller.showsActivityBubble)
         .transaction { transaction in
-            if controller.surfaceAnimationsSuppressed { transaction.disablesAnimations = true; transaction.animation = nil }
+            if reduceMotion || controller.surfaceAnimationsSuppressed { transaction.disablesAnimations = true; transaction.animation = nil }
         }
         .onDrop(of: [.fileURL, .url, .plainText, .image], delegate: ShelfDropDelegate(controller: controller, width: size.width))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -105,7 +119,8 @@ struct IslandView: View {
         if expandedArt || (!controller.expanded && compactShowsArtwork && controller.presentation != .hidden) {
             ArtworkTile(image: media.artwork, appIcon: media.coverOnItsWay ? nil : media.sourceIcon, radius: expandedArt ? 12 : 6)
                 .matchedGeometryEffect(id: expandedArt ? ArtworkSlot.expanded : ArtworkSlot.compact, in: artworkSpace, isSource: false)
-                .shadow(color: .black.opacity(expandedArt ? 0.45 : 0), radius: 8, y: 3)
+                .shadow(color: .black.opacity(expandedArt ? 0.45 : 0), radius: expandedArt ? 8 : 0, y: expandedArt ? 3 : 0)
+                .animation(reduceMotion ? nil : IslandStyle.artwork, value: expandedArt)
                 .opacity(expandedArt ? controller.paneOpacity : controller.surfaceReveal)
                 .allowsHitTesting(false)
         }
@@ -214,10 +229,14 @@ struct IslandTabBar: View {
                     withAnimation(reduceMotion ? nil : IslandStyle.quick) { selection = item.tab }
                 } label: {
                     Image(systemName: item.symbol).font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white.opacity(selected ? 1 : (contrast == .increased ? 0.85 : 0.58)))
-                        .frame(maxWidth: .infinity, minHeight: 20)
+                        .foregroundStyle(.white.opacity(selected ? 1 : (contrast == .increased ? 1 : 0.72)))
+                        .frame(maxWidth: .infinity, minHeight: IslandLayout.tabHeight - 4)
                         .background {
-                            if selected { Capsule().fill(.white.opacity(contrast == .increased ? 0.28 : 0.14)).matchedGeometryEffect(id: "tab", in: highlight) }
+                            if selected {
+                                Capsule().fill(.white.opacity(contrast == .increased ? 0.28 : 0.17))
+                                    .overlay { if contrast == .increased { Capsule().strokeBorder(.white) } }
+                                    .matchedGeometryEffect(id: "tab", in: highlight)
+                            }
                         }
                         .contentShape(Capsule())
                 }.buttonStyle(.plain)

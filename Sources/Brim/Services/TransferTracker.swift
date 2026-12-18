@@ -6,6 +6,8 @@ struct TransferActivity: Identifiable, Equatable {
     enum Kind { case download, airDropSend, airDropReceive }
     enum State: Equatable { case running, finished, failed(String) }
     let id: String
+    /// Stable through progress updates, unique even if a later job reuses the same name.
+    let runID = UUID()
     var kind: Kind
     var name: String
     /// nil when the app doesn't say how far along it is; the island then shows a spinner, never a guess.

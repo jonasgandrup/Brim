@@ -70,3 +70,45 @@ import Testing
         #expect(!IslandHitRegion.containsBubble(CGPoint(x: bubble.minX + 1, y: bubble.maxY - 1), frame: bubble))
     }
 }
+
+@Test func swipesActOnceAndStayOnTheirOriginalTarget() {
+    var swipe = IslandSwipe()
+    swipe.begin(over: .tabs)
+    #expect(swipe.move(right: -30, up: 2, over: .tabs) == nil)
+    #expect(swipe.move(right: -20, up: 0, over: .tabs) == .next)
+    #expect(swipe.move(right: -80, up: 0, over: .tabs) == nil)
+    swipe.begin(over: .tabs)
+    #expect(swipe.move(right: 60, up: 0, over: .tabs) == .previous)
+    swipe.begin(over: .notice)
+    #expect(swipe.move(right: 70, up: 0, over: .tabs) == nil)
+    swipe.begin(over: .notice)
+    #expect(swipe.move(right: 70, up: 0, over: .notice) == .dismissNotice)
+    swipe.begin(over: .compact)
+    #expect(swipe.move(right: -60, up: 0, over: .compact) == .dismissActivities)
+}
+
+@Test func verticalScrollingCannotTurnIntoATabSwipe() {
+    var swipe = IslandSwipe()
+    swipe.begin(over: .tabs)
+    #expect(swipe.move(right: 3, up: 25, over: .tabs) == nil)
+    #expect(swipe.move(right: 60, up: 1, over: .tabs) == nil)
+    #expect(IslandSwipe.adjacent(to: .timer, in: [.music, .timer], forward: true) == .music)
+    #expect(IslandSwipe.adjacent(to: .music, in: [.music, .timer], forward: false) == .timer)
+    #expect(IslandSwipe.adjacent(to: .music, in: [], forward: true) == nil)
+}
+
+@Test func aSingleJobFitsTheDisplayAndOnlyTheTabStripNavigates() {
+    let screen = CGRect(x: -1600, y: 120, width: 1600, height: 900)
+    for notched in [true, false] {
+        let layout = IslandLayout(cutoutWidth: 190, menuBarHeight: 32, hasHardwareNotch: notched)
+        let frame = layout.frame(on: screen, expanded: true, paneHeight: 84, singleJob: true)
+        #expect(frame.size == layout.surfaceSize(for: .expanded, paneHeight: 84, singleJob: true))
+        #expect(frame.width == 344 && frame.midX == screen.midX)
+        #expect(layout.panelFrame(on: screen).contains(frame))
+        let strip = layout.tabStrip(in: frame)
+        #expect(frame.contains(strip))
+        #expect(!strip.contains(CGPoint(x: frame.midX, y: frame.minY + 10)))
+    }
+    let wide = IslandLayout(cutoutWidth: 275, menuBarHeight: 36, hasHardwareNotch: true)
+    #expect(wide.fittedSize(84, singleJob: true).width >= wide.compactSize.width)
+}

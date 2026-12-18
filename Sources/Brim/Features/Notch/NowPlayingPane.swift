@@ -7,6 +7,8 @@ struct NowPlayingPane: View {
     let openSettings: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @Environment(\.colorSchemeContrast) private var contrast
+    private var detail: Color { .white.opacity(contrast == .increased ? 1 : 0.8) }
     var body: some View {
         VStack(spacing: 8) {
             HStack(spacing: 12) {
@@ -22,7 +24,7 @@ struct NowPlayingPane: View {
                             Text(verbatim: media.title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
                                 .contentTransition(.opacity)
                             if !media.artist.isEmpty {
-                                Text(verbatim: media.artist).font(.system(size: 12)).foregroundStyle(.white.opacity(0.72))
+                                Text(verbatim: media.artist).font(.system(size: 12)).foregroundStyle(detail)
                                     .lineLimit(1).contentTransition(.opacity)
                             }
                         }
@@ -37,17 +39,17 @@ struct NowPlayingPane: View {
                                 .fixedSize().help("macOS asks once for access to Music and Spotify.")
                         }
                     }
-                    .font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+                    .font(.system(size: 10, weight: .medium)).foregroundStyle(detail)
                 }
                 Button(action: openSettings) {
                     Image(systemName: "gearshape").font(.system(size: 13))
                         .frame(width: 26, height: 26).background(IslandStyle.tileFill, in: Circle())
                 }
-                .buttonStyle(IslandPressStyle()).foregroundStyle(.secondary)
+                .buttonStyle(IslandPressStyle()).foregroundStyle(detail)
                 .help("Island settings").accessibilityLabel("Open island settings")
             }
             if let message = media.message {
-                Text(verbatim: message).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                Text(verbatim: message).font(.system(size: 10)).foregroundStyle(detail).lineLimit(1)
                     .frame(height: 22).help(message)
             } else if let timeline = media.timeline, timeline.usable {
                 MediaProgress(media: media, timeline: timeline)
@@ -66,9 +68,18 @@ struct NowPlayingPane: View {
         .help(media.message ?? String(localized: "Now Playing from \(media.sourceName)"))
     }
     @ViewBuilder private var playControl: some View {
-        if #available(macOS 26.0, *) {
-            playButton.buttonStyle(.glass).buttonBorderShape(.circle)
-        } else { playButton.buttonStyle(.plain).background(IslandStyle.raisedFill, in: Circle()) }
+        if contrast == .increased {
+            playButton.buttonStyle(.plain)
+                .background(IslandStyle.raisedFill, in: Circle())
+                .overlay(Circle().strokeBorder(.white, lineWidth: 1.5))
+        } else if #available(macOS 26.0, *) {
+            playButton.buttonStyle(.glass).buttonBorderShape(.circle).tint(playTint)
+        } else {
+            playButton.buttonStyle(.plain).background(playTint.opacity(0.23), in: Circle())
+        }
+    }
+    private var playTint: Color {
+        media.artwork == nil ? .white : media.artworkTint.mixed(fromGray: 0.9, by: 0.9)
     }
     private var playButton: some View {
         Button { media.command("playpause") } label: {
@@ -92,8 +103,10 @@ struct NowPlayingPane: View {
 private struct MediaProgress: View {
     let media: MediaService
     let timeline: MediaTimeline
+    @Environment(\.colorSchemeContrast) private var contrast
+    private var detail: Color { .white.opacity(contrast == .increased ? 1 : 0.8) }
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.5)) { context in
+        TimelineView(.animation(minimumInterval: 0.5, paused: !media.playing)) { context in
             let elapsed = media.scrubPosition ?? timeline.elapsed(at: context.date)
             VStack(spacing: 1) {
                 Slider(value: Binding(get: { media.scrubPosition ?? timeline.elapsed(at: context.date) },
@@ -110,7 +123,7 @@ private struct MediaProgress: View {
                     Text(MediaTimeline.label(elapsed))
                     Spacer()
                     Text("−" + MediaTimeline.label(timeline.duration - elapsed))
-                }.font(.system(size: 10, weight: .medium)).monospacedDigit().foregroundStyle(.secondary)
+                }.font(.system(size: 10, weight: .medium)).monospacedDigit().foregroundStyle(detail)
             }
         }.frame(height: 22)
     }

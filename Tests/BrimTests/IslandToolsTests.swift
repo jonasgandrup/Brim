@@ -369,14 +369,31 @@ private func runBrimCommand(_ arguments: [String], brimRunning: Bool = true) thr
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
     let clock = ClockTools(defaults: defaults, notificationsEnabled: false)
+    // Exercise both sides of the deadline without yielding the main actor.
+    let deadline = Date().addingTimeInterval(3600)
     var rang = 0
     clock.onAlarm = { rang += 1 }
-    // Tests share the main thread, so the margins are wide enough for a busy run.
-    clock.arm(at: Date().addingTimeInterval(1))
-    try? await Task.sleep(for: .milliseconds(100))
+    clock.arm(at: deadline)
+    clock.checkAlarm(at: deadline.addingTimeInterval(-0.001))
     #expect(!clock.ringing && rang == 0)
-    try? await Task.sleep(for: .milliseconds(1500))
+    clock.checkAlarm(at: deadline)
+    clock.checkAlarm(at: deadline.addingTimeInterval(1))
     #expect(clock.ringing && rang == 1)
+    clock.stopAlarm()
+
+    // Also check the real ticker. Wait for its callback, with a bound for a broken ticker.
+    let (events, continuation) = AsyncStream<Date>.makeStream()
+    let timeout = Task {
+        try? await Task.sleep(for: .seconds(10))
+        continuation.finish()
+    }
+    defer { timeout.cancel(); continuation.finish() }
+    clock.onAlarm = { continuation.yield(Date()) }
+    let scheduled = Date().addingTimeInterval(0.2)
+    clock.arm(at: scheduled)
+    var iterator = events.makeAsyncIterator()
+    let fired = await iterator.next()
+    #expect(clock.ringing && (fired ?? .distantPast) >= scheduled)
     clock.stopAlarm()
     #expect(!clock.ringing)
     clock.stop()

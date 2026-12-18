@@ -5,6 +5,8 @@ import Observation
 /// when the caller reports it, how far along it is. Brim never guesses progress.
 struct ScriptActivity: Identifiable, Equatable {
     let id: String
+    /// Stable through progress updates, unique even if a later job reuses the same name.
+    let runID = UUID()
     var title: String
     var symbol: String
     var progress: Double?

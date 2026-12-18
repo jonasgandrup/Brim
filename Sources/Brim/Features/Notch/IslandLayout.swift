@@ -10,9 +10,9 @@ struct IslandLayout {
             ? CGSize(width: cutoutWidth + 104, height: menuBarHeight)
             : CGSize(width: 196, height: 38)
     }
-    func surfaceSize(for presentation: IslandPresentation, reveal: Double = 1, notice: Bool = false, paneHeight: CGFloat? = nil) -> CGSize {
+    func surfaceSize(for presentation: IslandPresentation, reveal: Double = 1, notice: Bool = false, paneHeight: CGFloat? = nil, singleJob: Bool = false) -> CGSize {
         let camera = CGSize(width: cutoutWidth, height: menuBarHeight)
-        let target = presentation == .expanded ? (notice ? noticeSize : fittedSize(paneHeight)) : (presentation == .hidden && hasHardwareNotch ? camera : compactSize)
+        let target = presentation == .expanded ? (notice ? noticeSize : fittedSize(paneHeight, singleJob: singleJob)) : (presentation == .hidden && hasHardwareNotch ? camera : compactSize)
         guard hasHardwareNotch else { return target }
         let progress = min(1, max(0, reveal.isFinite ? reveal : 1))
         return CGSize(width: camera.width + (target.width - camera.width) * progress,
@@ -25,10 +25,11 @@ struct IslandLayout {
                height: headerHeight + Self.paneTopGap + Self.paneMaxHeight + Self.paneBottomGap)
     }
     /// As tall as its contents, as on iPhone, up to the full island. The panel behind it never resizes.
-    func fittedSize(_ paneHeight: CGFloat?) -> CGSize {
-        guard let paneHeight else { return expandedSize }
+    func fittedSize(_ paneHeight: CGFloat?, singleJob: Bool = false) -> CGSize {
+        let width = singleJob ? max(344, compactSize.width) : expandedSize.width
+        let paneHeight = paneHeight ?? Self.paneMaxHeight
         let fitted = headerHeight + Self.paneTopGap + paneHeight.rounded(.up) + Self.paneBottomGap
-        return CGSize(width: expandedSize.width, height: min(expandedSize.height, fitted))
+        return CGSize(width: width, height: min(expandedSize.height, fitted))
     }
     /// Room around the open island for a spring's overshoot, which the panel's edge would otherwise cut off flat.
     static let overshootRoom: CGFloat = 24
@@ -37,6 +38,11 @@ struct IslandLayout {
         let halfWidth = max(open.width / 2, compactSize.width / 2 + bubbleOffset) + Self.overshootRoom
         return CGRect(x: screen.midX - halfWidth, y: open.minY - Self.overshootRoom,
                       width: halfWidth * 2, height: open.height + Self.overshootRoom)
+    }
+    static let tabHeight: CGFloat = 24
+    func tabStrip(in frame: CGRect) -> CGRect {
+        CGRect(x: frame.minX + Self.paneInset, y: frame.maxY - headerHeight - Self.paneTopGap - Self.tabHeight,
+               width: frame.width - 2 * Self.paneInset, height: Self.tabHeight)
     }
     static let paneTopGap: CGFloat = 4
     static let paneBottomGap: CGFloat = 22
@@ -60,8 +66,8 @@ struct IslandLayout {
     /// The menu bar on a display without a notch.
     static let plainMenuBarHeight: CGFloat = 24
     var topGap: CGFloat { hasHardwareNotch ? 0 : 8 }
-    func frame(on screen: CGRect, expanded: Bool, notice: Bool = false, paneHeight: CGFloat? = nil) -> CGRect {
-        let size = expanded ? (notice ? noticeSize : fittedSize(paneHeight)) : compactSize
+    func frame(on screen: CGRect, expanded: Bool, notice: Bool = false, paneHeight: CGFloat? = nil, singleJob: Bool = false) -> CGRect {
+        let size = expanded ? (notice ? noticeSize : fittedSize(paneHeight, singleJob: singleJob)) : compactSize
         return CGRect(x: screen.midX - size.width / 2, y: screen.maxY - topGap - size.height, width: size.width, height: size.height)
     }
 }

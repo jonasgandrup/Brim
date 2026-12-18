@@ -529,7 +529,7 @@
 "Files are remembered by location, never copied. Clipboard pins are saved on this Mac; turning this off deletes them." = "Arkiver huskes ud fra deres placering og kopieres aldrig. Fastgjorte emner fra udklipsholderen gemmes på denne Mac; slår du dette fra, slettes de.";
 "Force Click" = "Force Click";
 "Press firmly on the island to open it, like a long press on iPhone." = "Tryk fast på øen for at åbne den, som et langt tryk på iPhone.";
-"Swiping an activity away works whether this is on or not." = "Du kan altid skubbe en aktivitet væk, uanset om dette er slået til.";
+"Swipe sideways to hide a compact activity, dismiss a notice or switch sections over the tab bar. Swipes work even with Force Click off." = "Skub til siden for at skjule en kompakt aktivitet eller en besked. Skub hen over fanerne for at skifte sektion. Det virker også, når Force Click er slået fra.";
 "Sent 1 file" = "1 arkiv sendt";
 "Sent %lld files" = "%lld arkiver sendt";
 "Copying 1 file…" = "Kopierer 1 arkiv…";

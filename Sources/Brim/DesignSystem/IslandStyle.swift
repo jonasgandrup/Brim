@@ -65,6 +65,8 @@ enum IslandStyle {
     static let standard = Animation.smooth(duration: 0.3)
     /// The island opening, with the give of the iPhone's. The panel leaves room for the overshoot.
     static let open = Animation.spring(duration: 0.44, bounce: 0.24)
+    /// A critically damped path keeps the cover in its slot as the surrounding spring settles.
+    static let artwork = Animation.smooth(duration: 0.38, extraBounce: 0)
     /// The island settling back to its compact size.
     static let settle = Animation.spring(duration: 0.36, bounce: 0.14)
     /// A second activity parting from the island, and the height changing between sections.

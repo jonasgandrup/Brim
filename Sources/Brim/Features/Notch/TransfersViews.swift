@@ -20,6 +20,7 @@ struct TransferRing: View {
 }
 
 struct TransfersPaneView: View {
+    @Environment(\.colorSchemeContrast) private var contrast
     let transfers: TransferTracker
     let activities: ScriptActivities
     let enabled: Bool
@@ -70,10 +71,10 @@ struct TransfersPaneView: View {
                 Text(activity.title).font(.system(size: 11, weight: .medium)).lineLimit(1)
                 if let progress = activity.progress { ProgressView(value: progress).controlSize(.mini).tint(Color.blue) }
                 else { ProgressView().progressViewStyle(.linear).controlSize(.mini) }
-                Text(activity.progress.map { "\(Int(($0 * 100).rounded()))%" } ?? "In progress").font(.system(size: 10)).foregroundStyle(.secondary)
+                Text(activity.progress.map { "\(Int(($0 * 100).rounded()))%" } ?? "In progress").font(.system(size: 10)).foregroundStyle(.white.opacity(contrast == .increased ? 1 : 0.76))
             }
             Button { activities.end(id: activity.id, finished: false) } label: {
-                Image(systemName: "xmark.circle.fill").font(.system(size: 14)).foregroundStyle(.tertiary)
+                Image(systemName: "xmark.circle.fill").font(.system(size: 14)).foregroundStyle(.white.opacity(contrast == .increased ? 1 : 0.76))
             }.buttonStyle(.plain).help("Dismiss").accessibilityLabel("Dismiss \(activity.title)")
         }.padding(8).background(IslandStyle.tileFill, in: RoundedRectangle(cornerRadius: IslandStyle.smallRadius, style: .continuous))
     }
@@ -86,7 +87,7 @@ struct TransfersPaneView: View {
                 case .running:
                     if let fraction = activity.fraction { ProgressView(value: fraction).controlSize(.mini).tint(Color.blue) }
                     else { ProgressView().progressViewStyle(.linear).controlSize(.mini) }
-                    Text(detail(activity)).font(.system(size: 10)).foregroundStyle(.secondary)
+                    Text(detail(activity)).font(.system(size: 10)).foregroundStyle(.white.opacity(contrast == .increased ? 1 : 0.76))
                 case .finished: Label("Done", systemImage: "checkmark.circle.fill").font(.system(size: 10)).foregroundStyle(.green)
                 case .failed(let message): Text(message).font(.system(size: 10)).foregroundStyle(.orange).lineLimit(1)
                 }

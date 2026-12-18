@@ -82,23 +82,48 @@ extension NotchController {
     /// The click that ends a Force Click mustn't then also count as an ordinary click on the island.
     var recentlyForceClicked: Bool { ProcessInfo.processInfo.systemUptime - forceClickedAt < 0.8 }
     private var gesturesEnabled: Bool { preferences?.islandGestures == true && !expanded && presentation == .compact }
-    /// Over the compact island, a sideways swipe hides what's on it, at every level as on iPhone. Returns true when used.
-    func handleScroll(_ event: NSEvent, at location: CGPoint) -> Bool {
-        guard !expanded, presentation == .compact, containsPointer(location) else { return false }
-        if event.phase.contains(.began) || event.phase.contains(.mayBegin) { swipeTravel = 0; swipeFired = false }
-        // The gesture is what the fingers did, not the momentum after they lift.
-        guard event.momentumPhase.isEmpty else { return true }
-        let fingers = IslandGesture.fingers(dx: event.scrollingDeltaX, dy: event.scrollingDeltaY, inverted: event.isDirectionInvertedFromDevice)
-        guard abs(fingers.right) > abs(fingers.up) else { return false }
-        guard event.hasPreciseScrollingDeltas, !swipeFired else { return true }
-        swipeTravel += fingers.right
-        if abs(swipeTravel) >= IslandGesture.hideTravel {
-            swipeFired = true
-            haptic(.land)
-            dismissActivities()
-        }
-        return true
+    private func swipeTarget(at point: CGPoint) -> IslandSwipe.Target? {
+        guard systemMenuDepth == 0, !fileDragActive, !dropTargeted, !shelf.systemUIActive,
+              media?.holdingScrubber != true, containsPointer(point) else { return nil }
+        if presentation == .compact { return hud == nil ? .compact : .notice }
+        guard presentation == .expanded else { return nil }
+        if feedback != nil { return .notice }
+        guard visibleTabs.count > 1, let frame = surfaceFrame, layout.tabStrip(in: frame).contains(point) else { return nil }
+        return .tabs
     }
+
+    func handleScroll(_ event: NSEvent, at location: CGPoint) -> Bool {
+        guard let panel, event.window === panel, event.hasPreciseScrollingDeltas, event.momentumPhase.isEmpty else { return false }
+        if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
+            swipe.begin(over: nil)
+            return false
+        }
+        let target = swipeTarget(at: location)
+        if event.phase.contains(.began) { swipe.begin(over: target) }
+        guard !event.phase.isEmpty else { return false }
+        let fingers = IslandGesture.fingers(dx: event.scrollingDeltaX, dy: event.scrollingDeltaY, inverted: event.isDirectionInvertedFromDevice)
+        if let action = swipe.move(right: fingers.right, up: fingers.up, over: target) {
+            haptic(.land)
+            switch action {
+            case .dismissActivities: dismissActivities()
+            case .dismissNotice:
+                hudTask?.cancel()
+                hud = nil
+                clearFeedback()
+                if expanded { setExpanded(false) }
+                else { updateInteraction(scheduleHover: false) }
+            case .next, .previous: stepTab(forward: action == .next)
+            }
+        }
+        return target != nil && abs(fingers.right) > abs(fingers.up)
+    }
+
+    private func stepTab(forward: Bool) {
+        if let next = IslandSwipe.adjacent(to: selectedTab, in: visibleTabs, forward: forward) {
+            selectedTab = next
+        }
+    }
+
     /// A Force Click on the compact island opens it on what it's showing, like a long press on iPhone.
     func receivePressure(_ event: NSEvent) {
         defer { pressureStage = event.stage }
@@ -129,9 +154,7 @@ extension NotchController {
         switch key {
         case .escape: setExpanded(false); return
         case .left, .right:
-            let tabs = visibleTabs
-            let index = tabs.firstIndex(of: selectedTab) ?? 0
-            selectedTab = tabs[(index + (key == .right ? 1 : tabs.count - 1)) % tabs.count]
+            stepTab(forward: key == .right)
             extendKeyboardSession()
         case .return, .space:
             if displayedTab == .music, media?.source != nil { media?.command("playpause") }

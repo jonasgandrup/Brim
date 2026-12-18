@@ -22,6 +22,8 @@ What's happening sits on either side of the camera, and it stays out of your way
 - **Click to go there.** Click the music to jump to the app that's playing it. Hover to open the island instead.
 - **It makes room for menus.** If a menu or status icon is under the activity, reaching for it makes the activity step aside.
 
+Swipe sideways across the open tab bar to switch sections, or swipe a notice to dismiss it. Swiping the compact island hides the current activities. A new download or export brings it back, even while the previous job is still running.
+
 With music playing, a timer or transfer gets its own bubble beside the notch. Hover over the bubble to open its controls. If all three are running, the timer gets the bubble and the transfer stays in the activity tab.
 
 <p align="center"><img src="docs/images/dual-activities.png" alt="Music beside the notch, with a timer in a small round bubble next to it" width="100%"></p>

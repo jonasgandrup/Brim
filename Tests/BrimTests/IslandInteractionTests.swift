@@ -93,3 +93,64 @@ private struct PlayerLayout: View {
     #expect(full <= IslandLayout.paneMaxHeight)
     #expect(live > 0 && live < full)
 }
+
+@Test @MainActor func onlyNewRunsBringDismissedExportsBack() {
+    let island = NotchController()
+    defer { island.stop() }
+    island.activities.update(id: "film", title: "Export", symbol: nil, progress: 0.1)
+    island.dismissActivities()
+    island.activities.update(id: "film", title: "Encoding", symbol: nil, progress: 0.4)
+    island.refreshDismissal()
+    #expect(island.presentation == .hidden)
+    island.activities.update(id: "audio", title: "Audio", symbol: nil, progress: 0.6)
+    island.refreshDismissal()
+    #expect(island.presentation == .compact)
+    #expect(island.transferProgress == 0.5)
+    island.dismissActivities()
+    island.activities.end(id: "film", finished: false)
+    island.activities.update(id: "film", title: "Export", symbol: nil, progress: 0)
+    island.refreshDismissal()
+    #expect(!island.activitiesDismissed)
+}
+
+@Test @MainActor func repeatedAirDropsHaveDistinctRunsAndUnknownProgressStaysUnknown() {
+    let island = NotchController()
+    defer { island.stop() }
+    island.selectedTab = .transfers
+    island.transfers.beginAirDropSend(count: 1)
+    #expect(island.singleJob)
+    island.dismissActivities()
+    island.transfers.cancelAirDropSend()
+    island.transfers.beginAirDropSend(count: 1)
+    island.refreshDismissal()
+    #expect(!island.activitiesDismissed)
+    island.activities.update(id: "airdrop-send", title: "Export", symbol: nil, progress: 0.5)
+    #expect(!island.singleJob)
+    #expect(island.transferProgress == nil)
+    island.transfers.cancelAirDropSend()
+    #expect(island.transferProgress == 0.5)
+}
+
+@Test @MainActor func pointerCachesMenuItemsForOnlyOneVisit() {
+    let pointer = IslandPointer()
+    let layout = IslandLayout(cutoutWidth: 190, menuBarHeight: 32, hasHardwareNotch: true)
+    let screen = CGRect(x: 0, y: 0, width: 1200, height: 800)
+    let bubble = layout.bubbleFrame(on: screen)
+    var reads = 0
+    func visit(_ point: CGPoint) {
+        pointer.updateClearance(at: point, layout: layout, displayFrame: screen, eligible: true, hasBubble: true) { _ in
+            reads += 1
+            return [bubble.minX...bubble.maxX]
+        }
+    }
+    let center = CGPoint(x: bubble.midX, y: bubble.midY)
+    visit(center)
+    visit(center)
+    #expect(pointer.wingsAside && reads == 1)
+    visit(.zero)
+    #expect(!pointer.wingsAside)
+    visit(center)
+    #expect(reads == 2)
+    pointer.stop()
+    #expect(!pointer.wingsAside)
+}
