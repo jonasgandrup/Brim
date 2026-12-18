@@ -11,20 +11,35 @@ struct MediaPlayer: Identifiable, Codable, Equatable, Sendable {
 private typealias ClientsReply = @convention(block) (NSArray?) -> Void
 private typealias ReadClients = @convention(c) (UnsafeRawPointer, ClientsReply) -> Void
 
-private final class DiscoveryCompletion: @unchecked Sendable {
-    let continuation: CheckedContinuation<[MediaPlayer], Never>
-    private let lock = NSLock()
-    private var finished = false
-    init(_ continuation: CheckedContinuation<[MediaPlayer], Never>) { self.continuation = continuation }
+@MainActor private final class DiscoveryCompletion {
+    private var continuation: CheckedContinuation<[MediaPlayer], Never>?
+    private var timeout: Task<Void, Never>?
+
+    init(_ continuation: CheckedContinuation<[MediaPlayer], Never>) {
+        self.continuation = continuation
+        timeout = Task {
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            self.finish([])
+        }
+    }
     func finish(_ players: [MediaPlayer]) {
-        let deliver = lock.withLock { if finished { return false }; finished = true; return true }
-        if deliver { continuation.resume(returning: players) }
+        guard let continuation else { return }
+        self.continuation = nil
+        timeout?.cancel(); timeout = nil
+        continuation.resume(returning: players)
     }
 }
 
 @MainActor enum MediaPlayerDiscovery {
     // Keep the image resident while asynchronous framework replies can be in flight.
     private static let framework = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY | RTLD_LOCAL)
+    /// Only resolve an explicitly pinned app. A running app is not by itself
+    /// evidence of a playable session, so this never populates the picker.
+    static func runningPin(_ pin: MediaPlayer) -> MediaPlayer? {
+        let matches = NSRunningApplication.runningApplications(withBundleIdentifier: pin.source).filter { !$0.isTerminated }
+        guard matches.count == 1, let app = matches.first, app.processIdentifier > 0 else { return nil }
+        return MediaPlayer(source: pin.source, name: app.localizedName ?? pin.name, processID: app.processIdentifier)
+    }
     static func players() async -> [MediaPlayer] {
         guard let framework, let pointer = dlsym(framework, "MRMediaRemoteGetNowPlayingClients"),
               let queue = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_dispatch_main_q") else { return [] }
@@ -47,7 +62,6 @@ private final class DiscoveryCompletion: @unchecked Sendable {
                 }
             }
             unsafeBitCast(pointer, to: ReadClients.self)(UnsafeRawPointer(queue), reply)
-            Task { try? await Task.sleep(for: .seconds(2)); completion.finish([]) }
         }
     }
 }

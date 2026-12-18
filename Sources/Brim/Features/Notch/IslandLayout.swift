@@ -1,22 +1,33 @@
-import SwiftUI
-import AppKit
+import Foundation
 
-extension NSWindow {
-    /// The window server's ID, or nil before the window has one. `windowNumber` is negative until a
-    /// window is first shown, and converting that to `CGWindowID` traps.
-    var windowID: CGWindowID? { windowNumber > 0 ? CGWindowID(exactly: windowNumber) : nil }
+/// A notice takes its width from the text. A normal pane takes its height
+/// from SwiftUI. The window and the pointer use the same sizing decision.
+enum IslandExpansion: Equatable {
+    case pane(height: CGFloat? = nil, singleJob: Bool = false)
+    case notice(width: CGFloat)
 }
 
-class FloatingPanel: NSPanel {
-    override var canBecomeKey: Bool { false }
-    override var canBecomeMain: Bool { false }
-}
+/// End points in the island's own coordinates. The panel and artwork share
+/// the same animation transaction, including during an interrupted expansion.
+struct PlayerGeometry {
+    static let cover: CGFloat = 60
+    static let compactCover: CGFloat = 22
+    static let rowHeight: CGFloat = 60
+    static let wingCenter: CGFloat = 27
+    static let menuWidth: CGFloat = 44
+    let coverOrigin: CGPoint
+    let scale: CGFloat
+    let barsCenter: CGPoint
 
-final class IslandPanel: FloatingPanel {
-    override var canBecomeKey: Bool { true }
+    init(layout: IslandLayout, width: CGFloat, expanded: Bool, tabs: Bool) {
+        let rowTop = layout.headerHeight + IslandLayout.paneTopGap + (tabs ? IslandLayout.tabHeight + IslandLayout.tabGap : 0)
+        let middle = expanded ? rowTop + Self.rowHeight / 2 : layout.headerHeight / 2
+        let side = expanded ? Self.cover : Self.compactCover
+        scale = side / Self.cover
+        coverOrigin = CGPoint(x: expanded ? IslandLayout.paneInset : Self.wingCenter - side / 2, y: middle - side / 2)
+        barsCenter = CGPoint(x: width - (expanded ? IslandLayout.paneInset + Self.menuWidth / 2 : Self.wingCenter), y: middle)
+    }
 }
-
-enum IslandTab { case music, files, clipboard, timer, transfers }
 
 /// Camera clearance is measured separately from the visible activity on either side.
 struct IslandLayout {
@@ -28,34 +39,66 @@ struct IslandLayout {
             ? CGSize(width: cutoutWidth + 104, height: menuBarHeight)
             : CGSize(width: 196, height: 38)
     }
-    func surfaceSize(for presentation: IslandPresentation, reveal: Double = 1, notice: Bool = false, paneHeight: CGFloat? = nil) -> CGSize {
+    func surfaceSize(for presentation: IslandPresentation, reveal: Double = 1, expansion: IslandExpansion = .pane()) -> CGSize {
         let camera = CGSize(width: cutoutWidth, height: menuBarHeight)
-        let target = presentation == .expanded ? (notice ? noticeSize : fittedSize(paneHeight)) : (presentation == .hidden && hasHardwareNotch ? camera : compactSize)
+        let target = presentation == .expanded ? size(for: expansion) : (presentation == .hidden && hasHardwareNotch ? camera : compactSize)
         guard hasHardwareNotch else { return target }
         let progress = min(1, max(0, reveal.isFinite ? reveal : 1))
         return CGSize(width: camera.width + (target.width - camera.width) * progress,
                       height: camera.height + (target.height - camera.height) * progress)
     }
-    var expandedSize: CGSize { CGSize(width: max(408, compactSize.width), height: headerHeight + 202) }
+    static let paneMaxHeight: CGFloat = 176
+    static let paneInset: CGFloat = 22
+    var expandedSize: CGSize {
+        CGSize(width: max(408, compactSize.width),
+               height: headerHeight + Self.paneTopGap + Self.paneMaxHeight + Self.paneBottomGap)
+    }
     /// As tall as its contents, as on iPhone, up to the full island. The panel behind it never resizes.
-    func fittedSize(_ paneHeight: CGFloat?) -> CGSize {
-        guard let paneHeight else { return expandedSize }
+    func fittedSize(_ paneHeight: CGFloat?, singleJob: Bool = false) -> CGSize {
+        let width = singleJob ? max(344, compactSize.width) : expandedSize.width
+        let paneHeight = paneHeight ?? Self.paneMaxHeight
         let fitted = headerHeight + Self.paneTopGap + paneHeight.rounded(.up) + Self.paneBottomGap
-        return CGSize(width: expandedSize.width, height: min(expandedSize.height, fitted))
+        return CGSize(width: width, height: min(expandedSize.height, fitted))
     }
     /// Room around the open island for a spring's overshoot, which the panel's edge would otherwise cut off flat.
     static let overshootRoom: CGFloat = 24
     func panelFrame(on screen: CGRect) -> CGRect {
         let open = frame(on: screen, expanded: true)
-        return CGRect(x: open.minX - Self.overshootRoom, y: open.minY - Self.overshootRoom,
-                      width: open.width + Self.overshootRoom * 2, height: open.height + Self.overshootRoom)
+        let halfWidth = max(open.width / 2, compactSize.width / 2 + bubbleOffset) + Self.overshootRoom
+        return CGRect(x: screen.midX - halfWidth, y: open.minY - Self.overshootRoom,
+                      width: halfWidth * 2, height: open.height + Self.overshootRoom)
+    }
+    static let tabHeight: CGFloat = 24
+    static let tabGap: CGFloat = 8
+    static let paneHeaderHeight: CGFloat = 24
+    static let transferRowHeight: CGFloat = 52
+    static let transferGap: CGFloat = 6
+
+    static func transferListHeight(tabs: Bool, history: Bool) -> CGFloat {
+        paneMaxHeight - (tabs ? tabHeight + tabGap : 0) - (history ? paneHeaderHeight + transferGap : 0)
+    }
+    func tabStrip(in frame: CGRect) -> CGRect {
+        CGRect(x: frame.minX + Self.paneInset, y: frame.maxY - headerHeight - Self.paneTopGap - Self.tabHeight,
+               width: frame.width - 2 * Self.paneInset, height: Self.tabHeight)
     }
     static let paneTopGap: CGFloat = 4
     static let paneBottomGap: CGFloat = 22
     /// A line of news only needs a line's worth of island, as on iPhone.
-    var noticeSize: CGSize { CGSize(width: max(340, compactSize.width), height: headerHeight + Self.noticeContentHeight + 18) }
+    func size(for expansion: IslandExpansion) -> CGSize {
+        switch expansion {
+        case .pane(let height, let singleJob): return fittedSize(height, singleJob: singleJob)
+        case .notice(let width):
+            return CGSize(width: min(expandedSize.width, max(240, compactSize.width, width.rounded(.up))),
+                          height: headerHeight + Self.noticeContentHeight + 18)
+        }
+    }
     static let noticeContentHeight: CGFloat = 44
     static let bubbleGap: CGFloat = 6
+    var bubbleOffset: CGFloat { compactSize.height + Self.bubbleGap }
+    func bubbleFrame(on screen: CGRect) -> CGRect {
+        let compact = frame(on: screen, expanded: false)
+        return CGRect(x: compact.maxX + Self.bubbleGap, y: compact.minY, width: compact.height, height: compact.height)
+    }
     var headerHeight: CGFloat { hasHardwareNotch ? menuBarHeight : 38 }
     func idleHoverFrame(on screen: CGRect) -> CGRect {
         // Exactly the camera housing: browser tabs and menus sit right beside and below it. Without a notch, the
@@ -67,13 +110,16 @@ struct IslandLayout {
     /// The menu bar on a display without a notch.
     static let plainMenuBarHeight: CGFloat = 24
     var topGap: CGFloat { hasHardwareNotch ? 0 : 8 }
-    func frame(on screen: CGRect, expanded: Bool, notice: Bool = false, paneHeight: CGFloat? = nil) -> CGRect {
-        let size = expanded ? (notice ? noticeSize : fittedSize(paneHeight)) : compactSize
+    func frame(on screen: CGRect, expanded: Bool, expansion: IslandExpansion = .pane()) -> CGRect {
+        let size = expanded ? self.size(for: expansion) : compactSize
         return CGRect(x: screen.midX - size.width / 2, y: screen.maxY - topGap - size.height, width: size.width, height: size.height)
     }
 }
 
 enum IslandHitRegion {
+    static func containsBubble(_ point: CGPoint, frame: CGRect) -> Bool {
+        contains(point, frame: frame, radius: frame.height / 2, roundedTop: true)
+    }
     static func contains(_ point: CGPoint, frame: CGRect, radius: CGFloat, roundedTop: Bool) -> Bool {
         // A pointer thrown at the top of the screen sits on its very edge, which a rectangle doesn't count as inside.
         let point = CGPoint(x: point.x, y: point.y == frame.maxY ? frame.maxY - 0.5 : point.y)
@@ -89,39 +135,6 @@ enum IslandHitRegion {
         else { return true }
         return pow(point.x - centerX, 2) + pow(point.y - centerY, 2) <= r * r
     }
-}
-
-/// Selects the display whose window the user is working in, from on-screen window bounds.
-/// Bounds need no Screen Recording permission; titles and contents are never read.
-enum ActiveDisplay {
-    static func frontWindowBounds(pid: pid_t) -> CGRect? {
-        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
-        for window in windows {
-            guard (window[kCGWindowOwnerPID as String] as? pid_t) == pid, (window[kCGWindowLayer as String] as? Int) == 0,
-                  let bounds = window[kCGWindowBounds as String] as? NSDictionary,
-                  let rect = CGRect(dictionaryRepresentation: bounds), rect.width > 40, rect.height > 40 else { continue }
-            return rect
-        }
-        return nil
-    }
-    /// Converts a Quartz window rectangle (top-left origin) to AppKit space and picks the display it covers most.
-    static func frame(for windowBounds: CGRect, in frames: [CGRect]) -> CGRect? {
-        guard let primary = frames.first else { return nil }
-        let flipped = CGRect(x: windowBounds.minX, y: primary.maxY - windowBounds.maxY, width: windowBounds.width, height: windowBounds.height)
-        let best = frames.max { $0.intersection(flipped).area < $1.intersection(flipped).area }
-        return best.flatMap { $0.intersects(flipped) ? $0 : nil }
-    }
-    static func current() -> NSScreen? {
-        let screens = NSScreen.screens
-        if let app = NSWorkspace.shared.frontmostApplication, let bounds = frontWindowBounds(pid: app.processIdentifier),
-           let frame = frame(for: bounds, in: screens.map(\.frame)) { return screens.first { $0.frame == frame } }
-        let mouse = NSEvent.mouseLocation
-        return screens.first { $0.frame.contains(mouse) }
-    }
-}
-
-private extension CGRect {
-    var area: CGFloat { isNull ? 0 : width * height }
 }
 
 /// Where a dragged file lands: the shelf (left half) or AirDrop (right half).

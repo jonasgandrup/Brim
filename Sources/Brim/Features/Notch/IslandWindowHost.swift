@@ -1,0 +1,88 @@
+import SwiftUI
+import AppKit
+
+/// The nonactivating island should respond to the first click even when another app has focus.
+private final class IslandHostingView: NSHostingView<IslandView> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// Owns the native panel and its display geometry. A new display never inherits the
+/// previous window's delayed hide or key observer.
+@MainActor @Observable final class IslandWindowHost {
+    private(set) var layout = IslandLayout(cutoutWidth: 190, menuBarHeight: 32, hasHardwareNotch: true)
+    private(set) var panel: NSPanel?
+    private(set) var displayFrame: CGRect?
+    @ObservationIgnored private var idleHideTask: Task<Void, Never>?
+    @ObservationIgnored private var panelKeyObserver: NSObjectProtocol?
+
+    func detach() {
+        idleHideTask?.cancel()
+        idleHideTask = nil
+        if let panelKeyObserver { NotificationCenter.default.removeObserver(panelKeyObserver) }
+        panelKeyObserver = nil
+        panel?.orderOut(nil)
+        panel?.contentView = nil
+        panel = nil
+        displayFrame = nil
+    }
+
+    /// The notched built-in display by default. With "Show on displays without a notch", the main display,
+    /// or — when following the active display — whichever display holds the frontmost window.
+    func targetScreen(for preferences: Preferences) -> NSScreen? {
+        let notched = NSScreen.screens.first { $0.safeAreaInsets.top > 0 }
+        guard preferences.showOnExternal else { return notched }
+        if preferences.followActiveDisplay, NSScreen.screens.count > 1, let active = ActiveDisplay.current() { return active }
+        return notched ?? NSScreen.main
+    }
+
+    func attach(to screen: NSScreen, edge: PointerEdge?, onKeyWindow: @escaping @MainActor @Sendable () -> Void,
+                content: () -> IslandView) {
+        displayFrame = screen.frame
+        let hasNotch = screen.safeAreaInsets.top > 0
+        let cutout: CGFloat
+        if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+            cutout = max(160, right.minX - left.maxX)
+        } else { cutout = 190 }
+        layout = IslandLayout(cutoutWidth: cutout, menuBarHeight: max(28, screen.safeAreaInsets.top), hasHardwareNotch: hasNotch)
+        let panel = IslandPanel(contentRect: layout.panelFrame(on: screen.frame), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false
+        panel.animationBehavior = .none
+        // Status-bar level keeps the narrow activity wings visible above the menu-bar background.
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.isMovable = false; panel.hidesOnDeactivate = false
+        panel.acceptsMouseMovedEvents = true; panel.ignoresMouseEvents = true
+        self.panel = panel
+        // Clicking into the island (say, the clipboard search field) gives typing back to the panel.
+        // Any Brim window taking the keyboard (the island, Quick Look, a Rename dialog) ends a keyboard session.
+        panelKeyObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { onKeyWindow() }
+        }
+        let hosting = IslandHostingView(rootView: content())
+        // SwiftUI's intrinsic minimum must not enlarge the collapsed NSPanel.
+        hosting.sizingOptions = []
+        panel.contentView = hosting
+        edge?.watch(hosting)
+        panel.setFrame(layout.panelFrame(on: screen.frame), display: true)
+    }
+
+    func update(_ presentation: IslandPresentation, hideImmediately: Bool) {
+        guard let panel else { return }
+        if hideImmediately {
+            idleHideTask?.cancel(); idleHideTask = nil
+            panel.alphaValue = 0; panel.orderOut(nil)
+        } else if presentation != .hidden {
+            idleHideTask?.cancel(); idleHideTask = nil
+            if !panel.isVisible { panel.alphaValue = 1; panel.orderFrontRegardless() }
+        } else if panel.isVisible && idleHideTask == nil {
+            // Finish the opaque 180 ms retraction, then remove the unnecessary software camera cover. Tucking in
+            // for a moving desktop ends the same way, so no camera-shaped window is left to slide with it.
+            idleHideTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(220))
+                guard !Task.isCancelled, let self else { return }
+                self.panel?.orderOut(nil); self.idleHideTask = nil
+            }
+        }
+    }
+}

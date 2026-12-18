@@ -5,7 +5,6 @@ import ServiceManagement
 struct SettingsView: View {
     @Bindable var model: BrimAppModel
     private var preferences: Preferences { model.preferences }
-    private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—" }
     var body: some View {
         HStack(spacing: 0) {
             sidebar
@@ -19,7 +18,7 @@ struct SettingsView: View {
                             .buttonStyle(.borderless).keyboardShortcut("[", modifiers: .command)
                         SettingsPageHeader(symbol: section.symbol, tint: section.tint, title: .verbatim(section.title), detail: .verbatim(section.subtitle))
                     } else {
-                        SettingsPageHeader(symbol: model.page.symbol, tint: model.page.tint, title: .verbatim(model.page.title), detail: .verbatim(model.page.subtitle))
+                        SettingsPageHeader(symbol: model.page.symbol, tint: model.page.tint, title: .verbatim(model.page.title), detail: .verbatim(model.page.subtitle), showsAppIcon: model.page == .welcome)
                     }
                 }
                 content
@@ -48,10 +47,7 @@ struct SettingsView: View {
         List(selection: Binding<SettingsPage?>(get: { model.page }, set: { if let page = $0 { model.page = page } })) {
             HStack(spacing: 10) {
                 BrimMark(size: 34)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Brim").font(.system(size: 13, weight: .semibold))
-                    Text("Version \(version)").font(.system(size: 11)).foregroundStyle(.secondary)
-                }
+                Text("Brim").font(.system(size: 15, weight: .semibold))
             }
             .padding(.vertical, 6)
             .selectionDisabled()
@@ -102,7 +98,7 @@ struct SettingsView: View {
         } footer: {
             // In the footer, so the page's one action stands on its own instead of in a box.
             VStack(alignment: .leading, spacing: 16) {
-                Footnote(text: "Brim asks for a permission only when a feature you turned on needs it. Nothing leaves your Mac.", symbol: "lock.shield")
+                Footnote(text: "Brim only asks for access when a feature needs it. No usage analytics. You can enable daily GitHub checks in General.", symbol: "lock.shield")
                 HStack {
                     Spacer()
                     Button("Continue") { model.permissions.refresh(); model.page = preferences.switcherEnabled ? .permissions : .notch }
@@ -136,6 +132,33 @@ struct SettingsView: View {
     // MARK: General
 
     @ViewBuilder private var general: some View {
+        let updates = model.updates
+        Section("Software Update") {
+            LabeledContent {
+                if updates.busy { ProgressView().controlSize(.small) }
+                if let release = updates.release {
+                    if updates.status != .installFailed && UpdateInstaller.supported {
+                        Link("Release Notes", destination: release.page)
+                        Button("Update and Restart") {
+                            updates.install { try model.restart(returningTo: .general) }
+                        }.disabled(updates.busy)
+                    } else { Link("Get Update…", destination: release.page) }
+                }
+                Button("Check Now") { updates.check() }.disabled(updates.busy)
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: updates.message)
+                    if let checked = updates.checked {
+                        Text("Last checked \(checked.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Toggle(isOn: binding(\.automaticUpdateChecks)) {
+                SettingsLabel(title: "Check Automatically", detail: "Check GitHub daily for new releases. You decide when to install.")
+            }.onChange(of: preferences.automaticUpdateChecks) {
+                if !AppEnvironment.isSmokeTest { updates.setAutomatic(preferences.automaticUpdateChecks) }
+            }
+        }
         Section("Features") {
             featureToggle(.notch, detail: "Now playing, files, timers and system status around the camera.", isOn: binding(\.notchEnabled))
             featureToggle(.switcher, detail: "Move between windows, not just apps.", isOn: binding(\.switcherEnabled))
@@ -211,7 +234,7 @@ struct SettingsView: View {
             }.disabled(!preferences.notchEnabled)
             Toggle(isOn: binding(\.islandGestures)) {
                 SettingsLabel(title: "Force Click", detail: "Press firmly on the island to open it, like a long press on iPhone.",
-                              info: "Swiping an activity away works whether this is on or not.")
+                              info: "Swipe sideways to hide a compact activity, dismiss a notice or switch sections over the tab bar. Swipes work even with Force Click off.")
             }.disabled(!preferences.notchEnabled)
             Toggle(isOn: binding(\.haptics)) {
                 SettingsLabel(title: "Haptic Feedback", detail: "A soft tap at moments worth feeling.",

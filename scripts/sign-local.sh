@@ -4,7 +4,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 app="${1:?Usage: scripts/sign-local.sh /path/to/Brim.app}"
-signing_directory="$PWD/.sense-signing"
+signing_directory="${BRIM_LOCAL_SIGNING_DIR:-$PWD/.sense-signing}"
+if [[ -n "${BRIM_LOCAL_SIGNING_DIR:-}" && ! -f "$signing_directory/Sense.keychain-db" ]]; then
+  echo 'BRIM_LOCAL_SIGNING_DIR must point to an existing local signing directory.' >&2
+  exit 1
+fi
 keychain="$signing_directory/Sense.keychain-db"
 if [[ ! -f "$keychain" ]]; then
   if [[ -d "$signing_directory" ]]; then

@@ -66,10 +66,14 @@ struct SettingsPageHeader: View {
     let tint: Color
     let title: LocalizedStringKey
     let detail: LocalizedStringKey
+    var showsAppIcon = false
     var body: some View {
         VStack(spacing: 8) {
-            SettingsIcon(symbol: symbol, tint: tint, size: 54)
-                .shadow(color: tint.opacity(0.3), radius: 8, y: 3)
+            if showsAppIcon { BrimMark(size: 54) }
+            else {
+                SettingsIcon(symbol: symbol, tint: tint, size: 54)
+                    .shadow(color: tint.opacity(0.3), radius: 8, y: 3)
+            }
             Text(title).font(.system(size: 20, weight: .bold))
             Text(detail).font(.system(size: 12)).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center).frame(maxWidth: 420)

@@ -6,8 +6,8 @@ import SwiftUI
 enum ArtworkTint {
     struct RGB: Equatable, Sendable {
         var red: Double, green: Double, blue: Double
-        /// The bars' green until there's artwork to go by.
-        static let standard = RGB(red: 0.25, green: 0.85, blue: 0.35)
+        /// Keep the bars neutral when no artwork is available.
+        static let standard = RGB(red: 0.85, green: 0.85, blue: 0.88)
         func mixed(fromGray gray: Double, by amount: Double) -> Color {
             Color(red: gray + (red - gray) * amount, green: gray + (green - gray) * amount, blue: gray + (blue - gray) * amount)
         }
@@ -63,10 +63,9 @@ enum IslandStyle {
     static let quick = Animation.snappy(duration: 0.18)
     /// Content that changes in place (a new track title, a different symbol).
     static let standard = Animation.smooth(duration: 0.3)
-    /// The island opening, with the give of the iPhone's. The panel leaves room for the overshoot.
-    static let open = Animation.spring(duration: 0.44, bounce: 0.24)
-    /// The island settling back to its compact size.
-    static let settle = Animation.spring(duration: 0.36, bounce: 0.14)
+    /// Keep the camera edge fixed and move the cover and surface as one.
+    static let open = Animation.spring(duration: 0.38, bounce: 0.09)
+    static let settle = Animation.spring(duration: 0.31, bounce: 0.04)
     /// A second activity parting from the island, and the height changing between sections.
     static let part = Animation.spring(duration: 0.5, bounce: 0.28)
     static let resize = Animation.spring(duration: 0.34, bounce: 0.12)

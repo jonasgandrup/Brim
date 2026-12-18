@@ -8,10 +8,11 @@ final class NotchController {
     /// Every path that collapses the island ends a keyboard session, so no key stays captured.
     var expanded = false {
         didSet {
-            if !expanded { keys.stop() }
+            if !expanded { keys.stop(); clearFeedback() }
             guard expanded != oldValue else { return }
             paneUnmountTask?.cancel()
-            if expanded { if !paneMounted { paneMounted = true; paneMountedAt = ProcessInfo.processInfo.systemUptime } } else {
+            resizeAnchor = nil
+            if expanded { paneMounted = true } else {
                 // Keep the content through the closing animation, then let it go.
                 paneUnmountTask = Task { [weak self] in
                     try? await Task.sleep(for: .milliseconds(600))
@@ -25,7 +26,6 @@ final class NotchController {
     /// its live parts (a timer's ring, a clock) every second for nobody.
     private(set) var paneMounted = false
     @ObservationIgnored private var paneUnmountTask: Task<Void, Never>?
-    @ObservationIgnored private var paneMountedAt: TimeInterval = -.infinity
     let shelf = FileShelf()
     var selectedTab: IslandTab = .music { didSet { if oldValue != selectedTab { transitionPane() } } }
     private(set) var displayedTab: IslandTab = .music
@@ -73,69 +73,48 @@ final class NotchController {
 
     // MARK: Feedback
 
-    var feedback: String?
-    var feedbackSymbol = "checkmark.circle"
-    var feedbackTint: Color = .green
-    /// Optional rich content for the current feedback: a screenshot preview.
-    var feedbackImage: NSImage?
-    var feedbackURL: URL?
-    /// An accessory that just connected, shown as a card with a battery ring per part, like AirPods on iPhone.
-    var feedbackDevice: BluetoothDevice?
-    /// A single button under the message, such as "Join" for a meeting that's about to start.
-    var feedbackAction: (title: String, url: URL)?
-    var feedbackTask: Task<Void, Never>?
+    var feedback: IslandFeedback?
+    @ObservationIgnored var feedbackTask: Task<Void, Never>?
+    @ObservationIgnored var screenshotTask: Task<Void, Never>?
     var hud: IslandHUD?
     var hudTask: Task<Void, Never>?
 
     private let screenshots = ScreenshotWatcher()
-    private(set) var layout = IslandLayout(cutoutWidth: 190, menuBarHeight: 32, hasHardwareNotch: true)
-    private(set) var panel: NSPanel?
-    private(set) var displayFrame: CGRect?
-    private var idleHideTask: Task<Void, Never>?
+    private let windowHost = IslandWindowHost()
+    var layout: IslandLayout { windowHost.layout }
+    var panel: NSPanel? { windowHost.panel }
+    var displayFrame: CGRect? { windowHost.displayFrame }
     private var collapseTask: Task<Void, Never>?
+    private(set) var quickOpen = false
     private var hoverTask: Task<Void, Never>?
     private var observers: [NSObjectProtocol] = []
     private var keyMonitor: Any?
-    private var globalMouseMonitor: Any?
+    @ObservationIgnored private var globalMouseMonitor: Any?
+    @ObservationIgnored private(set) var globalMouseEvents: NSEvent.EventTypeMask = []
     private var localMouseMonitor: Any?
-    @ObservationIgnored private var sensor: PointerSensor?
-    @ObservationIgnored private var edge: PointerEdge?
-    /// Follows the mouse everywhere, but only while it's on the island or the island is open or stepping aside.
-    @ObservationIgnored private var pointerWatch: Any?
     private var pressureMonitor: Any?
-    private var observationGeneration = 0
-    private var observingActivity = false
-    @ObservationIgnored private var systemUIWasActive = false
-    @ObservationIgnored private var scrubberWasHeld = false
     /// Hands the keys borrowed for a keyboard session back, even if the island stays open under a resting pointer.
     @ObservationIgnored var keyRelease: Task<Void, Never>?
     private(set) var preferences: Preferences?
     private(set) var status: SystemStatus?
     private(set) var media: MediaService?
+    let activityLifecycle = IslandActivityLifecycle()
     /// Whether media holds the compact island now. The smoke test sets it to preview playing and paused.
-    var mediaVisible = false
+    var mediaVisible: Bool {
+        get { activityLifecycle.mediaVisible }
+        set { activityLifecycle.mediaVisible = newValue }
+    }
     /// The app in front, so its own Now Playing can step aside. Brim counts too: its windows don't show the player.
     var frontApp: String?
-    private var dismissal = ActivityDismissal()
-    var activitiesDismissed: Bool { dismissal.active }
-    private var activityKinds: Set<String> {
-        var kinds: Set<String> = []
-        if mediaVisible, let source = media?.source { kinds.insert("media:" + source) }
-        if countdown.active || clock.active { kinds.insert("timer") }
-        if transfers.hasRunning || !activities.running.isEmpty { kinds.insert("transfers") }
-        if media?.sleepTimer.schedule != nil { kinds.insert("sleep") }
-        if shelfHasFiles { kinds.insert("files") }
-        if clipboardHasPins { kinds.insert("clipboard") }
-        return kinds
-    }
+    var activitiesDismissed: Bool { activityLifecycle.dismissal.active }
     func dismissActivities() {
         hoverTask?.cancel(); hoverTask = nil
         hudTask?.cancel(); hud = nil
-        dismissal.dismiss(activityKinds)
+        activityLifecycle.dismissal.dismiss(activityIdentities)
         updateInteraction(scheduleHover: false)
     }
     func clickOpensApp(_ tab: IslandTab) -> Bool {
-        IslandClick.opensApp(tab: tab, hoverOpensIsland: preferences?.hoverToExpand == true, hasPlayer: media?.source != nil)
+        hud == nil && compactActivities.primary == .media && IslandClick.opensApp(tab: tab, hoverOpensIsland: preferences?.hoverToExpand == true, hasPlayer: media?.source != nil)
     }
     func clickCompactActivity(_ tab: IslandTab) {
         guard clickOpensApp(tab) else { openCompactActivity(tab); return }
@@ -145,24 +124,23 @@ final class NotchController {
     }
     /// What the open island's contents measure. Nil until they've been laid out, which means the full island.
     private(set) var paneHeight: CGFloat?
-    private var paneResizedAt: TimeInterval = -.infinity
+    @ObservationIgnored private var resizeAnchor: CGPoint?
     /// Drop zones fill whatever room there is, so they're the one thing with no height of their own.
     var paneFitsContent: Bool { !(dropTargeted && dropIsFiles && airDropAvailable) }
     func receivePaneHeight(_ height: CGFloat) {
+        // Unmounting the content after a collapse mustn't teach the next opening a height of zero.
+        guard expanded, height.isFinite, height > 0 else { return }
         guard paneHeight.map({ abs($0 - height) > 0.5 }) ?? true else { return }
+        // Only a shrink that actually strands a stationary pointer warrants extra time.
+        let point = previewPointer ?? NSEvent.mouseLocation
+        let wasInside = pointerInside && containsPointer(point)
         paneHeight = height
-        // Content that has just been laid out for opening is taking its size, not changing it under the pointer.
-        let now = ProcessInfo.processInfo.systemUptime
-        if expanded, now - paneMountedAt > 0.15 { paneResizedAt = now }
+        if wasInside && !containsPointer(point) { resizeAnchor = point }
+        updateInteraction(scheduleHover: false)
     }
-    /// True while the pointer is reaching for a menu or status icon under the compact island.
-    private(set) var wingsAside = false
-    /// Read as the pointer arrives over a wing and kept until it leaves, so moving around there asks nothing further.
-    @ObservationIgnored private var coveredByWings: [ClosedRange<CGFloat>]?
+    private let pointer = IslandPointer()
+    var wingsAside: Bool { pointer.wingsAside }
     var menuBarItemsReader: @MainActor (CGRect) -> [ClosedRange<CGFloat>] = { MenuBarClearance.itemSpans(on: $0) }
-    private struct MediaVisibilityInput: Equatable { let enabled: Bool; let playing: Bool; let hasSource: Bool; let stepsAside: Bool }
-    private var lastMediaInput: MediaVisibilityInput?
-    private var mediaExitTask: Task<Void, Never>?
     var onOpenSettings: () -> Void = {}
     /// Checked on every mouse move anywhere, so it's only written when it changes: each write redraws the island.
     var pointerInside = false
@@ -197,57 +175,6 @@ final class NotchController {
         updateInteraction(scheduleHover: false)
     }
 
-    // MARK: Compact activities
-
-    private var mediaStepsAside: Bool { media?.stepsAside(forFrontApp: frontApp) == true }
-    /// Media hidden only because its own app is in front. The bare notch stays a hover or click away from it.
-    private var mediaHiddenForItsApp: Bool { preferences?.mediaEnabled == true && media?.playing == true && mediaStepsAside }
-    /// Only media actually on show shares the island: a paused track leaves the timer where you can read it.
-    var hasDualActivities: Bool { mediaVisible && countdown.active }
-    var compactLeadingTab: IslandTab { hasDualActivities ? .music : compactTab }
-    var compactTrailingTab: IslandTab { countdown.active || clock.active ? .timer : compactTab }
-    /// Two things at once, like the iPhone: media keeps the island and the timer moves to a bubble beside it.
-    var showsActivityBubble: Bool { presentation == .compact && hasDualActivities && hud == nil }
-    var bubbleFrame: CGRect? {
-        guard showsActivityBubble, let frame = surfaceFrame else { return nil }
-        let side = layout.compactSize.height
-        return CGRect(x: frame.maxX + IslandLayout.bubbleGap, y: frame.maxY - side, width: side, height: side)
-    }
-    /// A small swell under the pointer says the compact island can be clicked.
-    var hoverSwell: Bool { pointerInside && !expanded && presentation == .compact }
-    /// Whether a section is offered. The first one is the island's home and always is; whatever is running
-    /// stays reachable even with its section off, so a timer you started can still be stopped.
-    func shows(_ tab: IslandTab) -> Bool {
-        return switch tab {
-        case .music: true
-        case .files: preferences?.showFiles != false
-        case .clipboard: preferences?.showClipboard != false
-        case .timer: countdown.active || clock.active || clock.alarmDate != nil || preferences?.showClock != false
-        case .transfers: transfers.hasRunning || !activities.running.isEmpty || preferences?.liveTransfers == true || selectedTab == .transfers
-        }
-    }
-    var visibleTabs: [IslandTab] {
-        [.music, .files, .clipboard, .timer, .transfers].filter(shows)
-    }
-    /// Shelf files and clipboard pins are kept while their section is off, just not shown.
-    var shelfHasFiles: Bool { shows(.files) && !shelf.files.isEmpty }
-    var clipboardHasPins: Bool { shows(.clipboard) && !clipboard.pins.isEmpty }
-    /// What a plain open shows: the activity under the pointer, otherwise whatever is happening now.
-    func contextTab(at location: CGPoint? = nil) -> IslandTab {
-        if let location, bubbleFrame?.contains(location) == true { return .timer }
-        return compactLeadingTab
-    }
-    /// Opens the island at what's happening now, rather than wherever it was last left.
-    func openInContext() {
-        guard !presentationMode else { return }
-        if !expanded { selectedTab = contextTab() }
-        openFromMenu()
-    }
-    func openCompactActivity(_ tab: IslandTab) {
-        guard !presentationMode, !recentlyForceClicked else { return }
-        selectedTab = tab; openFromMenu()
-    }
-
     // MARK: Desktop transitions
 
     private(set) var transitionPhase = DesktopTransitionPhase.settled
@@ -268,43 +195,42 @@ final class NotchController {
          "tucked": tuckedAway, "suspended": suspended, "panelVisible": panel?.isVisible ?? false]
     }
     #endif
+    var availability: IslandAvailability {
+        IslandAvailability(locked: suspended, hiddenByUser: presentationMode, transitioning: transitioning)
+    }
     var presentation: IslandPresentation {
-        if transitioning || presentationMode { return .hidden }
-        if expanded { return .expanded }
-        if wingsAside { return .hidden }
-        if dismissal.active && hud == nil && feedback == nil && !fileDragActive { return .hidden }
-        if fileDragActive || transfers.hasRunning || !activities.running.isEmpty || shelfHasFiles || clipboardHasPins || countdown.active
-            || clock.active || media?.sleepTimer.schedule != nil || hud != nil { return .compact }
-        return .resolve(expanded: expanded, mediaEnabled: preferences?.mediaEnabled == true,
-                        playing: mediaVisible, hasSource: media?.source != nil, hasFeedback: feedback != nil)
+        guard availability == .ready else { return .hidden }
+        if wingsAside && !expanded { return .hidden }
+        return .resolve(expanded: expanded, activities: compactActivities,
+                        hasFeedback: hud != nil || feedback != nil, dismissed: activitiesDismissed)
     }
     /// Feedback that's only words: pictures and accessory cards still get the full island.
-    var showsNotice: Bool { expanded && feedback != nil && feedbackImage == nil && feedbackDevice == nil }
-    var compactTab: IslandTab {
-        if countdown.active || clock.active { return .timer }
-        if transfers.hasRunning || !activities.running.isEmpty { return .transfers }
-        if selectedTab == .files && shelfHasFiles { return .files }
-        if selectedTab == .clipboard && clipboardHasPins { return .clipboard }
-        if preferences?.mediaEnabled == true && mediaVisible { return .music }
-        if shelfHasFiles { return .files }
-        if clipboardHasPins { return .clipboard }
-        return .music
+    var showsNotice: Bool {
+        guard expanded, case .notice = feedback?.content else { return false }
+        return true
+    }
+    /// Only a single running job gets the narrower pane. A queue needs the full list width.
+    var singleJob: Bool {
+        displayedTab == .transfers && feedback == nil && !dropTargeted && transfers.recent.isEmpty
+            && transfers.runIDs.count + activities.runIDs.count == 1
+    }
+    var expansion: IslandExpansion {
+        if expanded, let width = feedback?.noticeWidth { return .notice(width: width) }
+        return .pane(height: paneHeight, singleJob: singleJob)
     }
     var surfaceFrame: CGRect? {
         guard presentation != .hidden, let displayFrame else { return nil }
-        return layout.frame(on: displayFrame, expanded: expanded, notice: showsNotice, paneHeight: paneHeight)
+        return layout.frame(on: displayFrame, expanded: expanded, expansion: expansion)
     }
     var ignoresMouseEvents: Bool { panel?.ignoresMouseEvents ?? true }
 
     // State used by the input and events extensions, which can't hold stored properties themselves.
-    var swipeTravel: CGFloat = 0
-    var swipeFired = false
+    @ObservationIgnored var swipe = IslandSwipe()
     var pressureStage = 0
     var forceClickedAt: TimeInterval = -.infinity
     /// Opened from the keyboard, the island takes ←, →, Return, Space and Escape until it closes, without
     /// activating Brim or taking focus from the app you're in.
     let keys = IslandKeys()
-    private var panelKeyObserver: NSObjectProtocol?
     var toolOpenTask: Task<Void, Never>?
     /// A tool asked for while the island was away (tucked into the camera, or the Mac locked), opened when it's back.
     @ObservationIgnored var pendingTool: (tool: ToolShortcuts.Tool, fromKeyboard: Bool, at: TimeInterval)?
@@ -324,12 +250,16 @@ final class NotchController {
         if preferences.calendarPreview { calendar.start() } else { calendar.stop() }
         shelf.actions.transfers = transfers
         if preferences.liveTransfers { transfers.start() } else { transfers.stop() }
-        if preferences.screenshotShelf && shows(.files) { screenshots.start() } else { screenshots.stop() }
+        if preferences.screenshotShelf && shows(.files) {
+            screenshots.start()
+        } else {
+            screenshots.stop()
+            cancelScreenshot()
+        }
         if preferences.bluetoothBatteries { bluetooth.start() } else { bluetooth.stop() }
         if preferences.systemChanges { moments.start { [weak self] moment in self?.receive(moment) } } else { moments.stop() }
         configureShelfPersistence(preferences.keepShelf)
-        syncMediaVisibility()
-        if !observingActivity { observingActivity = true; observeActivity() }
+        startObservingActivities()
         updateInteraction(scheduleHover: false)
     }
     private func configureCallbacks() {
@@ -354,7 +284,7 @@ final class NotchController {
         screenshots.onScreenshot = { [weak self] url in self?.receiveScreenshot(url) }
         calendar.onSoon = { [weak self] event in
             let action = event.meetingURL.map { (title: String(localized: "Join"), url: $0) }
-            self?.showFeedback(String(localized: "\(event.title) · \(event.relative(at: Date()))"), symbol: "calendar", tint: .red, action: action, seconds: action == nil ? 5 : 8)
+            self?.showFeedback(String(localized: "\(event.title) · \(event.relative(at: Date()))"), symbol: "calendar", tint: .red, content: .notice(action), seconds: action == nil ? 5 : 8)
         }
         transfers.onFinished = { [weak self] activity in self?.transferFinished(activity) }
         bluetooth.onConnected = { [weak self] device in self?.deviceConnected(device) }
@@ -412,7 +342,11 @@ final class NotchController {
                 let locked = note.name.rawValue.hasSuffix("IsLocked")
                 Task { @MainActor in
                     self?.suspended = locked
-                    if locked { self?.setExpanded(false) }
+                    if locked {
+                        self?.clearFeedback()
+                        self?.hudTask?.cancel(); self?.hud = nil
+                        self?.setExpanded(false)
+                    }
                     // Locked, this also lets go of the pointer sensor and the trackpad.
                     self?.updateInteraction(scheduleHover: false)
                     if !locked { self?.openPendingTool() }
@@ -422,24 +356,18 @@ final class NotchController {
         // Clicks and drags elsewhere still matter (a click outside closes the island; a file drag wakes it). Mouse
         // moves and scrolls in other apps don't: the pointer sensor says when the pointer reaches the island.
         // While the smoke test drives a pretend pointer, the real one doesn't get a say.
-        sensor = PointerSensor { [weak self] point in self?.updateInteraction(at: self?.previewPointer == nil ? point : nil) }
-        edge = PointerEdge { [weak self] point in self?.updateInteraction(at: self?.previewPointer == nil ? point : nil) }
-        let mouseEvents: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .leftMouseDragged, .leftMouseUp]
-        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: mouseEvents) { [weak self] event in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                // A click outside the island (in another app) dismisses it.
-                if event.type == .leftMouseDown || event.type == .rightMouseDown, self.clickDismisses(at: NSEvent.mouseLocation) {
-                    self.setExpanded(false)
-                }
-                self.trackMouseEvent(event)
-            }
+        pointer.start { [weak self] point in
+            guard let self, self.previewPointer == nil else { return }
+            self.updateInteraction(at: point)
         }
+        let mouseEvents: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .leftMouseDragged, .leftMouseUp]
         localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: mouseEvents.union([.mouseMoved, .scrollWheel])) { [weak self] event in
             let used = MainActor.assumeIsolated { () -> Bool in
                 guard let self else { return false }
                 let location = event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
                 if event.type == .scrollWheel, self.handleScroll(event, at: location) { return true }
+                // The panel's tracking area already delivers this movement in screen coordinates.
+                if event.type == .mouseMoved, let panel = self.panel, event.window === panel, self.pointer.edge != nil { return false }
                 self.trackMouseEvent(event)
                 if event.type == .leftMouseDown || event.type == .rightMouseDown, self.clickDismisses(at: location) { self.setExpanded(false) }
                 return false
@@ -464,124 +392,68 @@ final class NotchController {
         // While the smoke test drives the island, a real click somewhere else on this Mac isn't meant for it.
         expanded && previewPointer == nil && !shelf.systemUIActive && systemMenuDepth == 0 && !containsPointer(location)
     }
-    private func observeActivity() {
-        let generation = observationGeneration
-        withObservationTracking {
-            _ = preferences?.mediaEnabled
-            _ = media?.playing
-            _ = media?.source
-            _ = media?.sleepTimer.schedule
-            _ = media?.holdingScrubber
-            _ = frontApp
-            _ = shelf.files
-            _ = shelf.systemUIActive
-            _ = clipboard.pins
-            _ = transfers.running
-            _ = activities.running
-            _ = countdown.state
-            _ = clock.stopwatch.running
-            _ = clock.ringing
-            _ = hud
-            _ = feedback
-            _ = preferences?.chargingFeedback
-            _ = preferences?.chargeTarget
-            _ = preferences?.lowBatteryAlert
-            _ = preferences?.openWhenIdle
-            _ = preferences?.showFiles
-            _ = preferences?.showClipboard
-            _ = preferences?.showClock
-        } onChange: { [weak self] in
-            Task { @MainActor in
-                guard let self, self.observingActivity, self.observationGeneration == generation else { return }
-                if let status = self.status { self.receivePower(PowerSample(percent: status.battery, externalPower: status.externalPower)) }
-                self.syncMediaVisibility()
-                self.dismissal.update(self.activityKinds)
-                // An activity appearing under a still pointer isn't the pointer coming to rest on it.
-                self.updateInteraction(scheduleHover: false)
-                // Closing Quick Look or a share sheet hands the island back, as does a seek once it lands: both held it
-                // open after the pointer left. Anything else that changes (a notice arriving, a download ticking along)
-                // must not cut short an island that was opened on purpose.
-                let systemUIEnded = self.systemUIWasActive && !self.shelf.systemUIActive
-                self.systemUIWasActive = self.shelf.systemUIActive
-                let scrubEnded = self.scrubberWasHeld && self.media?.holdingScrubber != true
-                self.scrubberWasHeld = self.media?.holdingScrubber == true
-                if (systemUIEnded || scrubEnded) && self.expanded && !self.pointerInside { self.collapseAfterDelay() }
-                self.observeActivity()
-            }
-        }
-    }
-    private func syncMediaVisibility() {
-        let input = MediaVisibilityInput(enabled: preferences?.mediaEnabled == true, playing: media?.playing == true, hasSource: media?.source != nil, stepsAside: mediaStepsAside)
-        guard input != lastMediaInput else { return }
-        lastMediaInput = input
-        mediaExitTask?.cancel()
-        guard preferences?.mediaEnabled == true, media?.source != nil, !mediaStepsAside else { mediaVisible = false; return }
-        if media?.playing == true { mediaVisible = true; return }
-        // Pausing settles the bars into dots and the island folds away a few seconds later, so a track change or a
-        // stream catching up, which stop for a moment, never fold it away and back.
-        mediaExitTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled, let self else { return }
-            // Nothing left showing ends a swipe-away, as it would for anything else that stops.
-            self.mediaVisible = false; self.dismissal.update(self.activityKinds); self.updateInteraction(scheduleHover: false)
-        }
-    }
     /// With nothing showing, the bare camera housing can still be hovered or clicked to open the island.
     private var idleHoverAllowed: Bool {
-        !tuckedAway && !presentationMode && (preferences?.openWhenIdle != false || mediaHiddenForItsApp || dismissal.active)
+        availability == .ready && (preferences?.openWhenIdle != false || mediaHiddenForItsApp || activitiesDismissed)
     }
     func containsPointer(_ point: CGPoint) -> Bool {
         if presentation == .hidden {
             guard idleHoverAllowed, let displayFrame else { return false }
             return IslandHitRegion.contains(point, frame: layout.idleHoverFrame(on: displayFrame), radius: 0, roundedTop: false)
         }
-        if let bubble = bubbleFrame, IslandHitRegion.contains(point, frame: bubble, radius: bubble.height / 2, roundedTop: true) { return true }
+        if let bubble = bubbleFrame, IslandHitRegion.containsBubble(point, frame: bubble) { return true }
         guard let frame = surfaceFrame else { return false }
         return IslandHitRegion.contains(point, frame: frame, radius: expanded ? 34 : layout.compactSize.height / 2, roundedTop: !layout.hasHardwareNotch)
     }
-    private func syncPanelVisibility() {
-        guard let panel else { return }
-        if suspended || presentationMode {
-            idleHideTask?.cancel(); idleHideTask = nil
-            panel.alphaValue = 0; panel.orderOut(nil)
-        } else if presentation != .hidden {
-            idleHideTask?.cancel(); idleHideTask = nil
-            if !panel.isVisible { panel.alphaValue = 1; panel.orderFrontRegardless() }
-        } else if panel.isVisible && idleHideTask == nil {
-            // Finish the opaque 180 ms retraction, then remove the unnecessary software camera cover. Tucking in
-            // for a moving desktop ends the same way, so no camera-shaped window is left to slide with it.
-            idleHideTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(220))
-                guard !Task.isCancelled, let self, self.presentation == .hidden else { return }
-                self.panel?.orderOut(nil); self.idleHideTask = nil
+    /// Other apps' clicks only matter for opening the bare notch or dismissing an open panel.
+    /// Drag tracking belongs exclusively to Files. A compact player needs neither monitor.
+    static func mouseEvents(files: Bool, expanded: Bool, bareNotch: Bool) -> NSEvent.EventTypeMask {
+        var events: NSEvent.EventTypeMask = []
+        if files { events.formUnion([.leftMouseDown, .leftMouseDragged, .leftMouseUp]) }
+        if expanded { events.formUnion([.leftMouseDown, .rightMouseDown, .leftMouseUp]) }
+        if bareNotch { events.insert(.leftMouseDown) }
+        return events
+    }
+
+    private func monitorMouse(_ events: NSEvent.EventTypeMask) {
+        guard events != globalMouseEvents else { return }
+        if let globalMouseMonitor { NSEvent.removeMonitor(globalMouseMonitor) }
+        globalMouseMonitor = nil
+        globalMouseEvents = events
+        if !events.contains(.leftMouseDragged) {
+            dragPollTimer?.invalidate(); dragPollTimer = nil
+            if fileDragActive { fileDragActive = false; dropTargeted = false }
+        }
+        guard !events.isEmpty else { return }
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: events) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if event.type == .leftMouseDown || event.type == .rightMouseDown {
+                    if self.clickDismisses(at: NSEvent.mouseLocation) { self.setExpanded(false) }
+                    if !self.shows(.files) && !self.containsPointer(NSEvent.mouseLocation) { return }
+                }
+                self.trackMouseEvent(event)
             }
         }
     }
-    private func updateWingClearance(at point: CGPoint) {
-        guard layout.hasHardwareNotch, let displayFrame, !expanded, !fileDragActive, wingsAside || presentation == .compact else {
-            if wingsAside { wingsAside = false }
-            coveredByWings = nil
-            return
-        }
-        let frame = layout.frame(on: displayFrame, expanded: false)
-        let wings = MenuBarClearance.wings(of: frame, cutoutWidth: layout.cutoutWidth)
-        // The very top of the screen counts: that's where a pointer thrown at the menu bar lands.
-        guard point.y >= frame.minY, wings.contains(where: { $0.contains(point.x) }) else {
-            if wingsAside { wingsAside = false }
-            coveredByWings = nil
-            return
-        }
-        let covered = coveredByWings ?? menuBarItemsReader(displayFrame)
-        coveredByWings = covered
-        let aside = MenuBarClearance.stepsAside(aside: wingsAside, x: point.x, wings: wings, covered: covered)
-        if aside != wingsAside { wingsAside = aside }
-    }
+
     func updateInteraction(scheduleHover: Bool = true, at location: CGPoint? = nil) {
         let point = location ?? previewPointer ?? NSEvent.mouseLocation
-        updateWingClearance(at: point)
-        syncPanelVisibility()
-        guard let panel else { watchPointer(false); sensor?.place(nil, below: nil); desktopMotion.setWanted(false); return }
-        let inside = !suspended && !presentationMode && !transitioning && containsPointer(point)
+        let interactive = availability == .ready
+        let listening = interactive && panel != nil && !observers.isEmpty
+        monitorMouse(listening ? Self.mouseEvents(files: shows(.files), expanded: expanded,
+                     bareNotch: presentation == .hidden && idleHoverAllowed) : [])
+        pointer.updateClearance(at: point, layout: layout, displayFrame: displayFrame,
+                                eligible: interactive && !expanded && !fileDragActive && (wingsAside || presentation == .compact),
+                                hasBubble: hud == nil && compactActivities.bubble != nil, readItems: menuBarItemsReader)
+        windowHost.update(presentation, hideImmediately: availability.hideImmediately)
+        guard let panel else { pointer.reset(); desktopMotion.setWanted(false); return }
+        let inside = interactive && containsPointer(point)
+        if inside { resizeAnchor = nil }
+        if let anchor = resizeAnchor, hypot(point.x - anchor.x, point.y - anchor.y) > 5 {
+            resizeAnchor = nil
+            if expanded && !inside { collapseAfterDelay() }
+        }
         if !inside { hoverIntent.left() }
         // The window never resizes. Transparent space outside the animated surface passes through.
         let ignores = presentation == .hidden || !inside
@@ -590,46 +462,34 @@ final class NotchController {
         // A pointer found gone here has still left: the island closes as it would for the mouse event that's queued,
         // which will then find nothing changed.
         else if pointerInside != inside { if inside { pointerInside = true } else { hover(false) } }
-        watchPointer(pointerInside || expanded || wingsAside)
-        sensor?.place(sensorFrame, below: panel)
+        pointer.track(sensorFrame, below: panel, continuous: interactive && (pointerInside || expanded || wingsAside))
         // Only an island on screen has anything to tuck away when the desktop slides.
-        desktopMotion.setWanted(!suspended && !presentationMode && (presentation != .hidden || transitioning))
+        desktopMotion.setWanted(!availability.hideImmediately && (presentation != .hidden || transitioning))
     }
     /// Where the pointer can reach the island: the camera housing while it's hidden, otherwise the island itself.
     private var sensorFrame: CGRect? {
-        guard !suspended, !presentationMode, !transitioning, let displayFrame else { return nil }
+        guard availability == .ready, let displayFrame else { return nil }
         if presentation == .hidden { return idleHoverAllowed ? layout.idleHoverFrame(on: displayFrame) : nil }
         guard let frame = surfaceFrame else { return nil }
         return bubbleFrame.map(frame.union) ?? frame
-    }
-    private func watchPointer(_ needed: Bool) {
-        if needed, pointerWatch == nil {
-            pointerWatch = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
-                MainActor.assumeIsolated { self?.updateInteraction() }
-            }
-        } else if !needed, let watch = pointerWatch {
-            NSEvent.removeMonitor(watch); pointerWatch = nil
-        }
     }
     func stop() {
         screenshots.stop(); calendar.stop(); transfers.stop()
         bluetooth.stop(); moments.stop(); activities.clear()
         toolOpenTask?.cancel(); toolOpenTask = nil; pendingTool = nil; keys.stop(); keyRelease?.cancel(); keyRelease = nil
-        if let panelKeyObserver { NotificationCenter.default.removeObserver(panelKeyObserver); self.panelKeyObserver = nil }
-        idleHideTask?.cancel(); idleHideTask = nil
+        swipe.begin(over: nil)
+        windowHost.detach()
         shelf.actions.closePreview()
         systemMenuDepth = 0
-        observingActivity = false; observationGeneration += 1
+        activityLifecycle.stop()
         desktopMotion.stop(); awayReasons = []
         restoreTask?.cancel(); restoreTask = nil
         transitionPhase = .settled; surfaceReveal = 1
         paneTask?.cancel(); displayedTab = selectedTab; paneOpacity = 1
-        mediaExitTask?.cancel(); mediaVisible = false; lastMediaInput = nil
-        wingsAside = false; coveredByWings = nil; dismissal.reset()
+        pointer.stop()
         dragPollTimer?.invalidate(); dragPollTimer = nil; fileDragActive = false; dropTargeted = false
-        collapseTask?.cancel(); hoverTask?.cancel(); feedbackTask?.cancel(); hudTask?.cancel(); hud = nil
-        panel?.orderOut(nil); panel = nil; displayFrame = nil
-        expanded = false; pointerInside = false; suspended = false; feedback = nil
+        collapseTask?.cancel(); hoverTask?.cancel(); hudTask?.cancel(); hud = nil
+        expanded = false; pointerInside = false; suspended = false; hoverIntent.left()
         for observer in observers {
             NotificationCenter.default.removeObserver(observer)
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
@@ -637,84 +497,55 @@ final class NotchController {
         }
         observers.removeAll()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
-        if let globalMouseMonitor { NSEvent.removeMonitor(globalMouseMonitor) }
+        monitorMouse([])
         if let localMouseMonitor { NSEvent.removeMonitor(localMouseMonitor) }
         if let pressureMonitor { NSEvent.removeMonitor(pressureMonitor) }
-        keyMonitor = nil; globalMouseMonitor = nil; localMouseMonitor = nil; pressureMonitor = nil
-        watchPointer(false); sensor?.remove(); sensor = nil; edge = nil
+        keyMonitor = nil; localMouseMonitor = nil; pressureMonitor = nil
     }
-    /// The island was turned off. Its timer and alarm go too: left running, they would go on where nobody can see or stop them.
+    /// Turning the island off stops its clock tools. A paused stopwatch keeps its laps.
     /// Quitting only stops the island, so a timer picks up again on relaunch.
     func turnOff() {
         stop()
         if countdown.active { countdown.cancel() }
+        if clock.stopwatch.running { clock.toggleStopwatch() }
         if clock.alarmDate != nil || clock.ringing { clock.cancelAlarm() }
     }
 
     // MARK: Panel
 
-    /// The notched built-in display by default. With "Show on displays without a notch", the main display,
-    /// or — when following the active display — whichever display holds the frontmost window.
-    private func targetScreen() -> NSScreen? {
-        guard let preferences else { return nil }
-        let notched = NSScreen.screens.first { $0.safeAreaInsets.top > 0 }
-        guard preferences.showOnExternal else { return notched }
-        if preferences.followActiveDisplay, NSScreen.screens.count > 1, let active = ActiveDisplay.current() { return active }
-        return notched ?? NSScreen.main
-    }
     private func followActiveDisplayIfNeeded() {
-        guard preferences?.showOnExternal == true, preferences?.followActiveDisplay == true, NSScreen.screens.count > 1,
-              !expanded, let screen = targetScreen(), screen.frame != displayFrame else { return }
+        guard let preferences, preferences.showOnExternal, preferences.followActiveDisplay, NSScreen.screens.count > 1,
+              !expanded, let screen = windowHost.targetScreen(for: preferences), screen.frame != displayFrame else { return }
         Log.island.debug("Moving the island to the active display")
         rebuild()
     }
     func rebuild() {
-        idleHideTask?.cancel(); idleHideTask = nil
-        panel?.orderOut(nil); panel = nil; expanded = false; pointerInside = false
-        guard let preferences, let status, let media, preferences.notchEnabled, let screen = targetScreen() else {
+        // Screen notifications enqueue work on the main actor. stop() may have run since.
+        guard !observers.isEmpty else { return }
+        swipe.begin(over: nil)
+        windowHost.detach()
+        hoverTask?.cancel(); hoverTask = nil; hoverIntent.left()
+        pointer.reset()
+        expanded = false; pointerInside = false
+        guard let preferences, let status, let media, preferences.notchEnabled, let screen = windowHost.targetScreen(for: preferences) else {
             // No display to show on: nothing should go on hit-testing or listening for the one that went away.
-            displayFrame = nil; updateInteraction(scheduleHover: false); return
+            updateInteraction(scheduleHover: false); return
         }
-        displayFrame = screen.frame
-        let hasNotch = screen.safeAreaInsets.top > 0
-        let cutout: CGFloat
-        if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
-            cutout = max(160, right.minX - left.maxX)
-        } else { cutout = 190 }
-        layout = IslandLayout(cutoutWidth: cutout, menuBarHeight: max(28, screen.safeAreaInsets.top), hasHardwareNotch: hasNotch)
-        let panel = IslandPanel(contentRect: layout.panelFrame(on: screen.frame), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false
-        panel.animationBehavior = .none
-        // Status-bar level keeps the narrow activity wings visible above the menu-bar background.
-        panel.level = .statusBar
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
-        panel.becomesKeyOnlyIfNeeded = true
-        panel.isMovable = false; panel.hidesOnDeactivate = false
-        panel.acceptsMouseMovedEvents = true; panel.ignoresMouseEvents = true
-        self.panel = panel
-        // Clicking into the island (say, the clipboard search field) gives typing back to the panel.
-        if let panelKeyObserver { NotificationCenter.default.removeObserver(panelKeyObserver) }
-        // Any Brim window taking the keyboard (the island, Quick Look, a Rename dialog) ends a keyboard session.
-        panelKeyObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.keys.stop() }
+        windowHost.attach(to: screen, edge: pointer.edge, onKeyWindow: { [weak self] in self?.keys.stop() }) {
+            IslandView(controller: self, preferences: preferences, status: status, media: media)
         }
-        let hosting = NSHostingView(rootView: IslandView(controller: self, preferences: preferences, status: status, media: media))
-        // SwiftUI's intrinsic minimum must not enlarge the collapsed NSPanel.
-        hosting.sizingOptions = []
-        panel.contentView = hosting
-        edge?.watch(hosting)
-        panel.setFrame(layout.panelFrame(on: screen.frame), display: true)
         updateInteraction(scheduleHover: false)
     }
-    func setExpanded(_ value: Bool) {
+    func setExpanded(_ value: Bool, fastApproach: Bool = false) {
         collapseTask?.cancel(); hoverTask?.cancel(); hoverTask = nil
-        guard panel != nil, !(transitioning || presentationMode) || !value, value != expanded else { return }
+        guard panel != nil, availability == .ready || !value, value != expanded else { return }
         // One SwiftUI animation owns the shape, content and opacity. No NSWindow animator or I/O here.
         if !value { paneTask?.cancel(); displayedTab = selectedTab; paneOpacity = 1 }
         if value { hudTask?.cancel(); hud = nil }
         // A section that was turned off can't be opened; go to what's happening instead.
         if value && !visibleTabs.contains(selectedTab) { selectedTab = contextTab() }
-        if !value { hoverIntent.spend() } else { dismissal.reset() }
+        if !value { hoverIntent.spend() } else { activityLifecycle.dismissal.reset() }
+        quickOpen = value && fastApproach
         expanded = value
         updateInteraction(scheduleHover: false)
     }
@@ -723,23 +554,31 @@ final class NotchController {
         collapseTask?.cancel()
         guard inside else {
             hoverTask?.cancel(); hoverTask = nil
-            // Starting a timer can shrink the island out from under the pointer, which isn't the pointer leaving.
-            if expanded { collapseAfterDelay(seconds: ProcessInfo.processInfo.systemUptime - paneResizedAt < 0.9 ? 0.9 : 0.06) }
+            if expanded { collapseAfterDelay(seconds: resizeAnchor == nil ? 0.06 : 0.9) }
             return
         }
         // A held button means a selection or a dragged tab that happens to pass by, not a pause on the island.
-        guard !presentationMode, !transitioning, !suspended, preferences?.hoverToExpand == true, !expanded, NSEvent.pressedMouseButtons == 0 else {
+        guard availability == .ready, systemMenuDepth == 0, preferences?.hoverToExpand == true, !expanded, NSEvent.pressedMouseButtons == 0 else {
             hoverTask?.cancel(); hoverTask = nil
             return
         }
         guard hoverIntent.moved(to: point ?? previewPointer ?? NSEvent.mouseLocation) else { return }
         hoverTask?.cancel()
+        let delay = hoverIntent.delay
+        let fast = hoverIntent.fastApproach
+        let target = contextTab(at: point ?? previewPointer ?? NSEvent.mouseLocation)
         hoverTask = Task { [weak self] in
-            try? await Task.sleep(for: HoverIntent.dwell)
+            try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self else { return }
             self.hoverTask = nil
-            if !self.expanded { self.selectedTab = self.contextTab(at: self.previewPointer ?? NSEvent.mouseLocation) }
-            self.setExpanded(true)
+            let point = self.previewPointer ?? NSEvent.mouseLocation
+            guard !self.expanded, self.availability == .ready, self.systemMenuDepth == 0, self.preferences?.hoverToExpand == true,
+                  NSEvent.pressedMouseButtons == 0, self.containsPointer(point), self.contextTab(at: point) == target else {
+                self.hoverIntent.left()
+                return
+            }
+            self.selectActivity(target)
+            self.setExpanded(true, fastApproach: fast)
         }
     }
     func collapseAfterDelay(seconds: Double = 0.06) {

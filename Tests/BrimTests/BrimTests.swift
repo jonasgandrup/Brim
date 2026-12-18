@@ -115,19 +115,6 @@ import Observation
     #expect(frame.midX == display.midX)
 }
 
-@Test func idleIslandDoesNotShowPlaceholderActivity() {
-    #expect(IslandPresentation.resolve(expanded: false, mediaEnabled: false, playing: false, hasSource: false, hasFeedback: false) == .hidden)
-    #expect(IslandPresentation.resolve(expanded: false, mediaEnabled: true, playing: false, hasSource: true, hasFeedback: false) == .hidden)
-    #expect(IslandPresentation.resolve(expanded: false, mediaEnabled: true, playing: true, hasSource: false, hasFeedback: false) == .hidden)
-    #expect(IslandPresentation.resolve(expanded: false, mediaEnabled: false, playing: true, hasSource: true, hasFeedback: false) == .hidden)
-}
-
-@Test func islandAppearsOnlyForPlaybackFeedbackOrAnExplicitOpen() {
-    #expect(IslandPresentation.resolve(expanded: false, mediaEnabled: true, playing: true, hasSource: true, hasFeedback: false) == .compact)
-    #expect(IslandPresentation.resolve(expanded: false, mediaEnabled: false, playing: false, hasSource: false, hasFeedback: true) == .compact)
-    #expect(IslandPresentation.resolve(expanded: true, mediaEnabled: false, playing: false, hasSource: false, hasFeedback: false) == .expanded)
-}
-
 @Test func hingeReportAndPhysicalClosingProgress() {
     #expect(HingeMotion.decode([1, 99, 0]) == 99)
     #expect(HingeMotion.decode([1, 181, 0]) == nil)
@@ -215,11 +202,11 @@ import Observation
 
 @Test func aNoticeTakesLessRoomThanTheFullIsland() {
     let layout = IslandLayout(cutoutWidth: 185, menuBarHeight: 32, hasHardwareNotch: true)
-    let notice = layout.surfaceSize(for: .expanded, notice: true)
-    #expect(notice == layout.noticeSize)
+    let notice = layout.surfaceSize(for: .expanded, expansion: .notice(width: 340))
+    #expect(notice == layout.size(for: .notice(width: 340)))
     #expect(notice.height < layout.expandedSize.height && notice.width <= layout.expandedSize.width)
     #expect(notice.width >= layout.compactSize.width)
-    #expect(layout.frame(on: CGRect(x: 0, y: 0, width: 1512, height: 982), expanded: true, notice: true).size == notice)
+    #expect(layout.frame(on: CGRect(x: 0, y: 0, width: 1512, height: 982), expanded: true, expansion: .notice(width: 340)).size == notice)
 }
 @Test func panelLeavesRoomForTheSpringToOvershoot() {
     let layout = IslandLayout(cutoutWidth: 185, menuBarHeight: 32, hasHardwareNotch: true)
@@ -232,21 +219,21 @@ import Observation
 @Test func swipingHidesOnlyWhatWasShowing() {
     var dismissal = ActivityDismissal()
     #expect(!dismissal.active)
-    dismissal.dismiss(["media:a", "timer"])
+    dismissal.dismiss([.media("a"), .timer])
     #expect(dismissal.active)
     // What was hidden can pause, finish or come back without bringing the island back.
-    dismissal.update(["media:a"])
+    dismissal.update([.media("a")])
     #expect(dismissal.active)
-    dismissal.update(["media:a", "timer"])
+    dismissal.update([.media("a"), .timer])
     #expect(dismissal.active)
     // Something it wasn't showing does.
-    dismissal.update(["media:a", "clipboard"])
+    dismissal.update([.media("a"), .clipboard])
     #expect(!dismissal.active)
     // So does a different player, and everything having ended.
-    dismissal.dismiss(["media:a"])
-    dismissal.update(["media:b"])
+    dismissal.dismiss([.media("a")])
+    dismissal.update([.media("b")])
     #expect(!dismissal.active)
-    dismissal.dismiss(["timer"])
+    dismissal.dismiss([.timer])
     dismissal.update([])
     #expect(!dismissal.active)
 }
@@ -286,18 +273,18 @@ import Observation
     let display = CGRect(x: 0, y: 0, width: 1512, height: 982)
     // Not measured yet means the full island, so nothing is ever cut off on the way in.
     #expect(layout.surfaceSize(for: .expanded) == layout.expandedSize)
-    let short = layout.surfaceSize(for: .expanded, paneHeight: 80)
+    let short = layout.surfaceSize(for: .expanded, expansion: .pane(height: 80))
     #expect(short.height == 32 + IslandLayout.paneTopGap + 80 + IslandLayout.paneBottomGap)
     #expect(short.width == layout.expandedSize.width)
     // Taller contents stop at the full island, and a full pane fills it exactly.
-    #expect(layout.surfaceSize(for: .expanded, paneHeight: 400) == layout.expandedSize)
-    #expect(layout.surfaceSize(for: .expanded, paneHeight: 176) == layout.expandedSize)
+    #expect(layout.surfaceSize(for: .expanded, expansion: .pane(height: 400)) == layout.expandedSize)
+    #expect(layout.surfaceSize(for: .expanded, expansion: .pane(height: 176)) == layout.expandedSize)
     // The hit area follows the surface, while the panel keeps the size it was made with.
-    #expect(layout.frame(on: display, expanded: true, paneHeight: 80).size == short)
+    #expect(layout.frame(on: display, expanded: true, expansion: .pane(height: 80)).size == short)
     #expect(layout.frame(on: display, expanded: true).size == layout.expandedSize)
     // The measurement belongs to the open island: compact and notices ignore it.
-    #expect(layout.surfaceSize(for: .compact, paneHeight: 80) == layout.compactSize)
-    #expect(layout.surfaceSize(for: .expanded, notice: true, paneHeight: 80) == layout.noticeSize)
+    #expect(layout.surfaceSize(for: .compact, expansion: .pane(height: 80)) == layout.compactSize)
+    #expect(layout.surfaceSize(for: .expanded, expansion: .notice(width: 340)) == layout.size(for: .notice(width: 340)))
 }
 @Test @MainActor func clickingAPinCopiesItAndSaysSo() throws {
     let board = NSPasteboard.withUniqueName()
@@ -630,8 +617,8 @@ import Observation
     #expect(TransferScan.safariProgress([:]).bytes == nil)
     #expect(TransferScan.quarantineAgent("0083;5f8e8f1a;sharingd;1234") == "sharingd")
     #expect(TransferScan.quarantineAgent("junk") == nil)
-    let known = TransferActivity(id: "1", kind: .download, name: "a", fraction: 0.5)
-    let unknown = TransferActivity(id: "2", kind: .download, name: "b", fraction: nil)
+    let known = TransferActivity(kind: .download, name: "a", fraction: 0.5)
+    let unknown = TransferActivity(kind: .download, name: "b", fraction: nil)
     #expect(TransferScan.combinedFraction([known]) == 0.5)
     #expect(TransferScan.combinedFraction([known, unknown]) == nil)
 }
@@ -645,21 +632,22 @@ import Observation
     tracker.onFinished = { finished.append($0.name) }
     try Data(repeating: 1, count: 2048).write(to: directory.appendingPathComponent("big.zip.crdownload"))
     tracker.start(directory: directory)
+    await tracker.scan()
     #expect(tracker.running.map(\.name) == ["big.zip"])
     #expect(tracker.running.first?.bytes == 2048 && tracker.running.first?.fraction == nil)
     try FileManager.default.moveItem(at: directory.appendingPathComponent("big.zip.crdownload"), to: directory.appendingPathComponent("big.zip"))
-    tracker.scan(); tracker.scan()
+    await tracker.scan(); await tracker.scan()
     #expect(tracker.running.isEmpty && finished == ["big.zip"] && tracker.recent.count == 1)
     // A download cancelled before finishing leaves nothing behind.
     try Data([1]).write(to: directory.appendingPathComponent("gone.part"))
-    tracker.scan()
+    await tracker.scan()
     try FileManager.default.removeItem(at: directory.appendingPathComponent("gone.part"))
-    tracker.scan()
+    await tracker.scan()
     #expect(tracker.running.isEmpty && finished == ["big.zip"])
     tracker.stop()
 }
 
-@Test @MainActor func aDownloadThatStalledIsStillAnnouncedWhenItFinishes() throws {
+@Test @MainActor func aDownloadThatStalledIsStillAnnouncedWhenItFinishes() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("BrimDownloads-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -673,15 +661,16 @@ import Observation
         try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: path)
     }
     tracker.start(directory: directory)
+    await tracker.scan()
     #expect(tracker.running.isEmpty)
     try FileManager.default.moveItem(at: directory.appendingPathComponent("slow.zip.crdownload"), to: directory.appendingPathComponent("slow.zip"))
     try FileManager.default.removeItem(at: directory.appendingPathComponent("leftover.dmg.part"))
-    tracker.scan()
+    await tracker.scan()
     #expect(finished == ["slow.zip"])
     // Once turned off, nothing in Downloads is read any more.
     tracker.stop()
     try Data([1]).write(to: directory.appendingPathComponent("late.zip.part"))
-    tracker.scan()
+    await tracker.scan()
     #expect(tracker.running.isEmpty)
 }
 
@@ -833,9 +822,11 @@ import Observation
     controller.countdown.start(seconds: 600)
     controller.clock.arm(at: Date().addingTimeInterval(3600))
     #expect(controller.countdown.active && controller.clock.alarmDate != nil)
+    controller.clock.toggleStopwatch()
     // With the island gone there'd be nothing to see them by, or to stop them with.
     controller.turnOff()
     #expect(!controller.countdown.active && controller.clock.alarmDate == nil)
+    #expect(!controller.clock.stopwatch.running)
 }
 
 @Test @MainActor func aSpeakerWithNoBatteryShowsWhereSoundPlays() throws {
@@ -849,10 +840,10 @@ import Observation
     let speaker = BluetoothDevice(id: "9", name: "Kitchen", kind: "Speaker")
     // A notice about the system, so only with those on, the way Everything has them.
     controller.deviceConnected(speaker)
-    #expect(controller.hud?.label != "Playing on Kitchen" && controller.feedback != "Playing on Kitchen")
+    #expect(controller.hud?.label != "Playing on Kitchen" && controller.feedback?.text != "Playing on Kitchen")
     preferences.systemChanges = true
     controller.deviceConnected(speaker)
-    #expect(controller.hud?.label == "Playing on Kitchen" || controller.feedback == "Playing on Kitchen")
+    #expect(controller.hud?.label == "Playing on Kitchen" || controller.feedback?.text == "Playing on Kitchen")
 }
 
 @Test @MainActor func levelsAreReadBackFromTheSwitchesAndNeverTurnOnWhatAsksPermission() throws {

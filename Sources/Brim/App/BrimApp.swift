@@ -46,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
+        if !AppEnvironment.isSmokeTest { model.updates.setAutomatic(model.preferences.automaticUpdateChecks) }
         if let page = AppEnvironment.reopensSettingsPage.flatMap(SettingsPage.init(rawValue:)) { model.openSettings(page: page) }
         else if !UserDefaults.standard.bool(forKey: "hasLaunched") || AppEnvironment.opensSettings || AppEnvironment.isSmokeTest {
             let firstLaunch = !UserDefaults.standard.bool(forKey: "hasLaunched") && !AppEnvironment.isSmokeTest
@@ -83,6 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 final class BrimAppModel {
     static let shared = BrimAppModel()
     let preferences = Preferences(defaults: AppEnvironment.defaults)
+    let updates = SoftwareUpdates()
     let permissions = PermissionService()
     let status = SystemStatus()
     let media = MediaService()
@@ -160,6 +162,7 @@ final class BrimAppModel {
         }
     }
     func stop() {
+        updates.setAutomatic(false)
         toolShortcuts.stop(); scale.stop(); lid.stop(); switcher.stop()
         // Timers are saved, not cancelled, so a running countdown picks up again after relaunch.
         notch.clock.stop(); notch.countdown.suspend()
@@ -193,12 +196,16 @@ final class BrimAppModel {
     }
     /// Screen Recording only takes effect in a new process; Brim reopens Settings on the page that asked.
     func restartForScreenRecording(returningTo page: SettingsPage) {
+        do { try restart(returningTo: page) }
+        catch { lid.captureMessage = String(localized: "Couldn’t restart Brim. Quit from the menu bar and reopen it.") }
+    }
+    func restart(returningTo page: SettingsPage) throws {
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", "for attempt in 1 2 3 4 5 6 7 8 9 10; do /bin/kill -0 \"$1\" 2>/dev/null || exec /usr/bin/open -n \"$2\" --args --reopen-settings \"$3\"; /bin/sleep 0.2; done", "brim-relaunch", String(ProcessInfo.processInfo.processIdentifier), Bundle.main.bundleURL.path, page.rawValue]
-        do { try process.run(); NSApp.terminate(nil) }
-        catch { lid.captureMessage = String(localized: "Couldn’t restart Brim. Quit from the menu bar and reopen it.") }
+        try process.run()
+        NSApp.terminate(nil)
     }
     func setLogin(_ enabled: Bool) {
         do {

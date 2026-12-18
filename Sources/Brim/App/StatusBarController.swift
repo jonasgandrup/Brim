@@ -7,6 +7,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let model: BrimAppModel
     private let item: NSStatusItem
     private let menu = NSMenu()
+    private var normalImage: NSImage?
     var isVisible: Bool { item.isVisible && item.button?.window != nil }
     #if DEBUG
     var buttonFrame: CGRect? {
@@ -36,6 +37,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                 return true
             }
             image.isTemplate = true
+            normalImage = image
             button.image = image
             button.imagePosition = .imageOnly
             button.setAccessibilityLabel("Brim")
@@ -51,6 +53,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private func observeStatus() {
         withObservationTracking {
             _ = model.preferences.menuBarStatus
+            _ = model.updates.release
             _ = model.status.battery; _ = model.status.details
             _ = model.notch.countdown.state
             _ = model.notch.clock.stopwatch; _ = model.notch.clock.ringing
@@ -60,6 +63,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
         updateStatusText(); syncStatusTicker()
         // Here rather than in the menu's action, so a brim://presentation link keeps it right too.
+        if model.updates.release != nil {
+            item.button?.image = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: String(localized: "Update Available…"))
+            item.button?.toolTip = String(localized: "Update Available…")
+            return
+        }
+        item.button?.image = normalImage
         item.button?.toolTip = model.notch.manualPresentation ? String(localized: "Brim — island hidden") : String(localized: "Brim — the island and Mac utilities")
     }
     /// A running timer or stopwatch in the menu bar needs a new label each second, and nothing else here does. The
@@ -116,6 +125,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         let application = NSMenu()
         let root = NSMenuItem(title: "Brim", action: nil, keyEquivalent: "")
         root.submenu = application; main.addItem(root)
+        let about = NSMenuItem(title: String(localized: "About Brim"), action: #selector(openAbout), keyEquivalent: "")
+        about.target = self; application.addItem(about)
+        application.addItem(.separator())
         let settings = NSMenuItem(title: String(localized: "Settings…"), action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self; application.addItem(settings)
         application.addItem(.separator())
@@ -185,6 +197,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         if model.preferences.scaleEnabled { add(String(localized: "Open Trackpad Scale"), action: #selector(openScale), symbol: "scalemass") }
         if model.preferences.menuLockMac && LockScreenService.available { add(String(localized: "Lock Mac"), action: #selector(lockMac), symbol: "lock") }
         menu.addItem(.separator())
+        add(String(localized: "About Brim"), action: #selector(openAbout), symbol: "info.circle")
+        let updates = model.updates
+        add(updates.release == nil ? String(localized: "Check for Updates…") : String(localized: "Update Available…"),
+            action: #selector(checkUpdates), symbol: "arrow.down.circle").isEnabled = !updates.busy
         add(String(localized: "Settings…"), action: #selector(openSettings), key: ",", symbol: "gearshape")
         add(String(localized: "Quit Brim"), action: #selector(quit), key: "q")
     }
@@ -198,6 +214,14 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func openPermissions() { model.permissions.refresh(); model.openSettings(page: .permissions) }
     @objc private func openTransfers() { model.notch.openTransfersFromMenu() }
     @objc private func openClipboard() { model.notch.openClipboardFromMenu() }
+    @objc private func openAbout() {
+        NSApp.activate()
+        NSApp.orderFrontStandardAboutPanel(nil)
+    }
+    @objc private func checkUpdates() {
+        model.openSettings(page: .general)
+        if model.updates.release == nil { model.updates.check() }
+    }
     @objc private func openSettings() { model.openSettings() }
     @objc private func openFileShelf() { model.notch.openShelfFromMenu() }
     @objc private func openIsland() { model.notch.openInContext() }

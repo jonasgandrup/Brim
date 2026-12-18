@@ -55,15 +55,25 @@ enum BrowserApps {
         func candidate(_ snapshot: SystemMediaSnapshot) -> NowPlayingCandidate {
             .init(source: snapshot.hasMedia ? snapshot.source : nil, playing: snapshot.isPlaying, app: !isBrowser(snapshot.parentSource ?? snapshot.source))
         }
+        // Return the cover for decoding once. The chooser only needs metadata between reads.
+        defer { shown?.artwork = nil }
         let mainCandidate = candidate(main)
         let previousMain = lastMain
         var lookElsewhere = mainCandidate != lastMain
         lastMain = mainCandidate
         let readAgain = checkShownAgain
         checkShownAgain = false
+        // A playing native app already wins every comparison. Don't wait for the
+        // outgoing player (possibly already closed) to respond before switching.
+        if mainCandidate.listening {
+            shown = main
+            return main
+        }
+        var triedPlayer: MediaPlayer?
         if let current = shown, current.source != main.source {
             if let player = shownPlayer(in: players) {
                 if current.isPlaying || readAgain {
+                    triedPlayer = player
                     var answer = await read(player)
                     // A player between tracks can answer with nothing for a moment, so it gets a second chance.
                     if answer?.hasMedia != true {
@@ -81,7 +91,7 @@ enum BrowserApps {
         else { shown = nil }
         // Music that was already going under a video, or before Brim started.
         if lookElsewhere, shown.map({ !candidate($0).listening }) ?? true, !mainCandidate.listening {
-            for player in players where player.source != main.source && player.source != shown?.source && !isBrowser(player.source) {
+            for player in players where player != triedPlayer && player.source != main.source && player.source != shown?.source && !isBrowser(player.source) {
                 let answer = await read(player)
                 if calledOff(restoring: previousMain, readAgain: readAgain) { return main }
                 if let answer, answer.isPlaying { shown = answer; break }

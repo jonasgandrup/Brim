@@ -203,6 +203,7 @@ final class WindowSwitcher {
     private var preferences: Preferences?
     /// Keys whose press the switcher kept, so their release is kept from the app too, and no other release is.
     private var swallowedKeys: Set<Int64> = [] { didSet { syncKeyTap() } }
+    @ObservationIgnored private var presentationTask: Task<Void, Never>?
     private var awaitingPresentation = false { didSet { syncKeyTap() } }
     private var activateWhenReady = false
     private var pendingSteps = 0
@@ -257,6 +258,7 @@ final class WindowSwitcher {
     /// to apps, so nothing that was under way can be trusted to finish, and a switcher showing without its modifier
     /// would act on the next Shift.
     private func reset() {
+        presentationTask?.cancel(); presentationTask = nil
         awaitingPresentation = false; activateWhenReady = false; pendingSteps = 0
         dismiss(activate: false); swallowedKeys.removeAll()
     }
@@ -285,9 +287,11 @@ final class WindowSwitcher {
             else if !visible {
                 awaitingPresentation = true; activateWhenReady = false; pendingSteps = 0
                 // Accessibility IPC and capture setup must never run inside an event-tap callback.
-                Task { @MainActor in
-                    guard self.awaitingPresentation else { return }
+                presentationTask = Task { @MainActor in
+                    guard !Task.isCancelled, self.awaitingPresentation else { return }
                     await self.present(backwards: backwards)
+                    guard !Task.isCancelled else { return }
+                    self.presentationTask = nil
                     self.awaitingPresentation = false
                     if self.activateWhenReady { self.dismiss(activate: true) }
                 }
@@ -304,7 +308,10 @@ final class WindowSwitcher {
             default: break
             }
         }
-        if awaitingPresentation && code == 53 { awaitingPresentation = false; activateWhenReady = false; return true }
+        if awaitingPresentation && code == 53 {
+            presentationTask?.cancel(); presentationTask = nil
+            awaitingPresentation = false; activateWhenReady = false; return true
+        }
         guard visible else { return false }
         switch code {
         case 53: dismiss(activate: false); return true
@@ -429,7 +436,7 @@ final class WindowSwitcher {
         guard AXIsProcessTrusted() else { status = String(localized: "Accessibility permission required"); return }
         let found = await enumerate()
         // Escape (or the tap being torn down) while windows were loading cancels the presentation.
-        guard awaitingPresentation else { return }
+        guard !Task.isCancelled, awaitingPresentation else { return }
         windows = found
         guard !windows.isEmpty else { return }
         let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -466,7 +473,11 @@ final class WindowSwitcher {
         guard hasScreenAccess() else { return }
         let content: SCShareableContent
         do { content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false) }
-        catch { status = String(localized: "Thumbnails unavailable. Window switching still works."); return }
+        catch {
+            if !Task.isCancelled && visible { status = String(localized: "Thumbnails unavailable. Window switching still works.") }
+            return
+        }
+        guard !Task.isCancelled, visible else { return }
         let candidates = content.windows.map {
             ThumbnailMatch.Candidate(windowID: $0.windowID, pid: $0.owningApplication?.processID ?? 0, title: $0.title, frame: $0.frame)
         }
@@ -482,8 +493,16 @@ final class WindowSwitcher {
         }
         var start = 0
         while start < jobs.count, !Task.isCancelled, visible {
-            let batch = jobs[start..<min(jobs.count, start + 4)].map { job in Task { await self.capture(job.1, into: job.0) } }
-            for task in batch { await task.value }
+            let batch = jobs[start..<min(jobs.count, start + 4)].map { job in
+                Task {
+                    guard !Task.isCancelled else { return }
+                    await self.capture(job.1, into: job.0)
+                }
+            }
+            // The old batch must never publish after Escape, even if another switcher is already visible.
+            await withTaskCancellationHandler {
+                for task in batch { await task.value }
+            } onCancel: { batch.forEach { $0.cancel() } }
             start += 4
         }
     }
@@ -505,7 +524,9 @@ final class WindowSwitcher {
         let list = shown
         let target = activate && list.indices.contains(selected) ? list[selected] : nil
         query = ""; searching = false
-        visible = false; onVisibilityChanged(false); panel?.orderOut(nil); panel = nil; captureTask?.cancel(); windows.removeAll()
+        // Reconfiguring a disabled switcher must not release another transition's hold.
+        if visible { visible = false; onVisibilityChanged(false) }
+        panel?.orderOut(nil); panel = nil; captureTask?.cancel(); windows.removeAll()
         // Return arrives inside the key tap, where Accessibility calls would hold every key on the Mac.
         if let target { Task { @MainActor in self.bringForward(target) } }
     }
@@ -663,6 +684,44 @@ extension WindowSwitcher {
         await capture("switcher-many-windows.png", samples(24, previews: true), selected: 23)
         await capture("switcher-searching.png", samples(5, previews: true), selected: 0, searching: true, query: "Sample")
         return rendered
+    }
+}
+#endif
+
+#if DEBUG
+extension WindowSwitcher {
+    /// Exercises the shortcut handler and real Accessibility enumeration. No keys are posted
+    /// to the system and no window titles or thumbnails are saved.
+    func checkLiveWindows() async -> [String: Bool] {
+        var result = ["accessibility": AXIsProcessTrusted()]
+        guard AXIsProcessTrusted() else { return result }
+        defer { dismiss(activate: false) }
+        func key(_ code: CGKeyCode) {
+            for down in [true, false] {
+                guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { continue }
+                event.flags = modifier
+                _ = handle(type: down ? .keyDown : .keyUp, event: event)
+            }
+        }
+        key(48); key(53)
+        try? await Task.sleep(for: .milliseconds(150))
+        result["earlyEscape"] = !visible && !awaitingPresentation
+        key(48)
+        for _ in 0..<150 where awaitingPresentation { try? await Task.sleep(for: .milliseconds(20)) }
+        result["presented"] = visible && !windows.isEmpty && panel?.isVisible == true
+        guard visible else { return result }
+        let first = selected
+        key(48)
+        result["cycle"] = selected == SwitcherSelection.next(first, count: windows.count, backwards: false)
+        if hasScreenAccess() {
+            for _ in 0..<100 where windows.allSatisfy({ $0.thumbnail == nil }) { try? await Task.sleep(for: .milliseconds(20)) }
+            result["preview"] = windows.contains { $0.thumbnail != nil }
+        }
+        key(3)
+        result["search"] = searching
+        key(53)
+        result["dismissed"] = !visible && windows.isEmpty && !searching && swallowedKeys.isEmpty
+        return result
     }
 }
 #endif

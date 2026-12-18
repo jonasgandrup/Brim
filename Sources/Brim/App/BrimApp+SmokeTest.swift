@@ -178,6 +178,7 @@ extension BrimAppModel {
         let statusFrame = statusBar?.buttonFrame ?? .zero
         let islandFrame = notch.panelFrame ?? .zero
         let shortcutChecks = toolShortcuts.checkDelivery()
+        let liveWindows = CommandLine.arguments.contains("--check-switcher") ? await switcher.checkLiveWindows() : [:]
         let report: [String: Any] = ["activitiesAndPresentation": notch.smoke.activityChecks, "toolShortcuts": shortcutChecks,"app": "Brim", "bundleID": Bundle.main.bundleIdentifier ?? "unbundled", "settingsWindow": settingsWindow != nil, "rendered": rendered, "previewMode": "own-window capture",
             "menuBarIconVisible": statusBar?.isVisible ?? false,
             "menuBarFrame": [statusFrame.minX, statusFrame.minY, statusFrame.width, statusFrame.height],
@@ -197,7 +198,7 @@ extension BrimAppModel {
             "islandTransitionState": notch.transitionDiagnostics,
             "spacesCheck": spacesCheck,
             "fileActionsCheck": fileActionsCheck,
-            "mediaCheck": mediaCheck,
+            "mediaCheck": mediaCheck, "liveWindows": liveWindows,
             "powerNotificationsActive": status.powerNotificationsActive,
             "chargeTarget": preferences.chargeTarget,
             "missionControlRestoredIsland": missionControlRestoredIsland as Any? ?? NSNull(),

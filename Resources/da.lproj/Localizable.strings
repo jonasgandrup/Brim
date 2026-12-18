@@ -167,7 +167,6 @@
 "Every window. One shortcut." = "Alle vinduer. Én genvej.";
 "Everything you’ve turned on is ready" = "Alt, du har slået til, er klar";
 "Expand" = "Udvid";
-"Expand island" = "Udvid øen";
 "Open on Hover" = "Åbn, når markøren hviler";
 "EXPERIMENTAL" = "EKSPERIMENTEL";
 "Experiments that lean on your Mac’s sensors. Fun, and a little unpredictable." = "Eksperimenter, der bruger din Macs sensorer. Sjove og en smule uforudsigelige.";
@@ -306,8 +305,6 @@
 "Open at Login" = "Åbn ved login";
 "Open Clock" = "Åbn Ur";
 "Open Island" = "Åbn øen";
-"Open island" = "Åbn øen";
-"Open island settings" = "Åbn indstillinger for øen";
 "Open Now Playing" = "Åbn Spiller nu";
 "Open Scale" = "Åbn vægt";
 "Open Settings…" = "Åbn indstillinger…";
@@ -316,7 +313,6 @@
 "Open the lid normally. Calibration is automatic." = "Åbn låget som normalt. Kalibreringen sker automatisk.";
 "Open the lid to your normal working angle. Brim calibrates automatically." = "Åbn låget til din normale arbejdsvinkel. Brim kalibrerer automatisk.";
 "Open timer" = "Åbn timer";
-"Open timer controls" = "Åbn timerbetjening";
 "Open Trackpad Scale" = "Åbn pegefeltsvægt";
 "Open your MacBook" = "Åbn din MacBook";
 "Paste" = "Indsæt";
@@ -415,7 +411,7 @@
 "Sending 1 file" = "Sender 1 arkiv";
 "Brim" = "Brim";
 "Brim Alarm" = "Brim-alarm";
-"Brim asks for a permission only when a feature you turned on needs it. Nothing leaves your Mac." = "Brim beder kun om en tilladelse, når en funktion, du har slået til, har brug for den. Intet forlader din Mac.";
+"Brim only asks for access when a feature needs it. No usage analytics. You can enable daily GitHub checks in General." = "Brim beder kun om adgang, når en funktion kræver det. Brim indsamler ingen brugsstatistik. Du kan slå daglige opdateringstjek på GitHub til under Generelt.";
 "Brim can’t read the Downloads folder." = "Brim kan ikke læse mappen Overførsler.";
 "Brim island" = "Brim-øen";
 "Brim notices only that the connection dropped or returned, never which network you’re on." = "Brim registrerer kun, at forbindelsen forsvandt eller kom tilbage, aldrig hvilket netværk du bruger.";
@@ -501,7 +497,7 @@
 "Uses an optional private macOS sensor interface. Needs a built-in Force Touch trackpad and a fingertip resting on it; objects alone may not register. Readings are estimates, not precision measurements." = "Bruger en valgfri privat sensorgrænseflade i macOS. Kræver et indbygget Force Touch-pegefelt med en fingerspids hvilende på det; genstande alene registreres måske ikke. Målingerne er skøn, ikke præcisionsmålinger.";
 "Uses the built-in Force Touch sensor. Keep one fingertip in contact; objects alone may not register. Lifting or changing contact requires a new zero. This is an estimate, not a precision scale." = "Bruger den indbyggede Force Touch-sensor. Hold én fingerspids på pegefeltet; genstande alene registreres måske ikke. Hvis du løfter eller flytter fingeren, skal du nulstille igen. Dette er et skøn, ikke en præcisionsvægt.";
 "Using the sensor’s native gram estimate. Set zero to begin." = "Bruger sensorens eget skøn i gram. Nulstil for at begynde.";
-"Version %@" = "Version %@";
+"About Brim" = "Om Brim";
 "Waiting for a compatible hinge sensor. Check the sensor status above." = "Venter på en kompatibel hængselsensor. Se sensorstatus ovenfor.";
 "Waiting for your answer." = "Venter på dit svar.";
 "Watch Downloads and AirDrops" = "Følg overførsler og AirDrops";
@@ -532,7 +528,7 @@
 "Files are remembered by location, never copied. Clipboard pins are saved on this Mac; turning this off deletes them." = "Arkiver huskes ud fra deres placering og kopieres aldrig. Fastgjorte emner fra udklipsholderen gemmes på denne Mac; slår du dette fra, slettes de.";
 "Force Click" = "Force Click";
 "Press firmly on the island to open it, like a long press on iPhone." = "Tryk fast på øen for at åbne den, som et langt tryk på iPhone.";
-"Swiping an activity away works whether this is on or not." = "Du kan altid skubbe en aktivitet væk, uanset om dette er slået til.";
+"Swipe sideways to hide a compact activity, dismiss a notice or switch sections over the tab bar. Swipes work even with Force Click off." = "Skub til siden for at skjule en kompakt aktivitet eller en besked. Skub hen over fanerne for at skifte sektion. Det virker også, når Force Click er slået fra.";
 "Sent 1 file" = "1 arkiv sendt";
 "Sent %lld files" = "%lld arkiver sendt";
 "Copying 1 file…" = "Kopierer 1 arkiv…";
@@ -547,3 +543,22 @@
 "Stop Alarm" = "Stop alarm";
 "Snoozed" = "Slumrer";
 "Use a known mass of up to 500 g." = "Brug en kendt vægt på højst 500 g.";
+
+/* Software updates */
+"Check for Updates…" = "Søg efter opdateringer…";
+"Update Available…" = "Opdatering tilgængelig…";
+"Software Update" = "Softwareopdatering";
+"Release Notes" = "Nyt i denne version";
+"Update and Restart" = "Opdater og genstart";
+"Get Update…" = "Hent opdatering…";
+"Check Now" = "Søg nu";
+"Last checked %@" = "Sidst kontrolleret %@";
+"Check Automatically" = "Søg automatisk";
+"Check GitHub daily for new releases. You decide when to install." = "Søg efter nye versioner på GitHub hver dag. Du vælger, hvornår de skal installeres.";
+"No update checks yet." = "Der er endnu ikke søgt efter opdateringer.";
+"Checking for updates…" = "Søger efter opdateringer…";
+"Brim is up to date." = "Brim er ajour.";
+"Brim %@ is available." = "Brim %@ er tilgængelig.";
+"Couldn’t check for updates. Try again later." = "Kunne ikke søge efter opdateringer. Prøv igen senere.";
+"Verifying the update…" = "Kontrollerer opdateringen…";
+"Couldn’t install the update. Download it from GitHub." = "Kunne ikke installere opdateringen. Hent den fra GitHub.";

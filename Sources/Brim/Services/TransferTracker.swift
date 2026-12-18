@@ -1,11 +1,13 @@
-import AppKit
+import Foundation
+import Observation
 import Darwin
 
 /// One transfer shown as a Live Activity in the island.
-struct TransferActivity: Identifiable, Equatable {
+struct TransferActivity: Identifiable, Equatable, Sendable {
     enum Kind { case download, airDropSend, airDropReceive }
     enum State: Equatable { case running, finished, failed(String) }
-    let id: String
+    /// Stable through progress updates, unique even if a later job reuses the same name.
+    let id = UUID()
     var kind: Kind
     var name: String
     /// nil when the app doesn't say how far along it is; the island then shows a spinner, never a guess.
@@ -25,9 +27,8 @@ enum TransferScan {
     static func partials(in names: [String]) -> [(partial: String, final: String)] {
         names.compactMap { name in
             guard !name.hasPrefix(".") else { return nil }
-            let url = URL(fileURLWithPath: name)
-            guard partialExtensions.contains(url.pathExtension.lowercased()) else { return nil }
-            let final = url.deletingPathExtension().lastPathComponent
+            guard let dot = name.lastIndex(of: "."), partialExtensions.contains(name[name.index(after: dot)...].lowercased()) else { return nil }
+            let final = String(name[..<dot])
             return final.isEmpty ? nil : (name, final)
         }
     }
@@ -39,6 +40,7 @@ enum TransferScan {
     /// A file's modification date, or for Safari's package the newest of what's inside it.
     static func lastWrite(of url: URL) -> Date? {
         func modified(_ url: URL) -> Date? { try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
+        guard (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return modified(url) }
         let inside = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
         return ([url] + inside).compactMap(modified).max()
     }
@@ -71,47 +73,57 @@ enum TransferScan {
 /// Watches the Downloads folder for files that are still arriving, and reports AirDrops sent from the
 /// shelf. Opt-in: reading Downloads makes macOS ask for permission the first time.
 @MainActor @Observable final class TransferTracker {
-    private(set) var running: [TransferActivity] = []
+    /// Progress redraws the rows and ring. Only a change of jobs needs the
+    /// controller to reconsider dismissal, hit regions and panel visibility.
+    private(set) var runIDs: [UUID] = []
+    private(set) var running: [TransferActivity] = [] {
+        didSet {
+            let ids = running.map(\.id)
+            if ids != runIDs { runIDs = ids }
+        }
+    }
     private(set) var recent: [TransferActivity] = []
     private(set) var accessProblem: String?
-    var hasRunning: Bool { !running.isEmpty }
+    var hasRunning: Bool { !runIDs.isEmpty }
     @ObservationIgnored var onFinished: (TransferActivity) -> Void = { _ in }
-    private var directory: URL?
-    private var source: DispatchSourceFileSystemObject?
-    private var timer: Timer?
-    private var known: Set<String>?
-    private var downloads: [String: TransferActivity] = [:]
-    /// Partials nobody is writing to: not shown, but still watched so a download that resumes and finishes is announced.
-    private var stalled: Set<String> = []
+    @ObservationIgnored private var scanner: DownloadScanner?
+    @ObservationIgnored private var source: DispatchSourceFileSystemObject?
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var scanTask: Task<Void, Never>?
+    @ObservationIgnored private var needsListing = false
+    @ObservationIgnored private var downloads: [TransferActivity] = []
     private var airDropSend: TransferActivity?
     private var airDropCount = 0
 
     func start(directory override: URL? = nil) {
-        guard source == nil else { return }
-        let directory = override ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-        guard let directory else { return }
-        self.directory = directory
-        let descriptor = open(directory.path, O_EVTONLY)
-        guard descriptor >= 0 else { accessProblem = String(localized: "Brim can’t read the Downloads folder."); return }
-        accessProblem = nil
-        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: [.write, .rename, .delete], queue: .main)
-        source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.scan() } }
-        source.setCancelHandler { close(descriptor) }
-        source.resume()
-        self.source = source
-        scan()
+        guard scanner == nil else { return }
+        let scanner = DownloadScanner(directory: override)
+        self.scanner = scanner
+        requestScan(listDirectory: true)
     }
+
     func stop() {
-        source?.cancel(); source = nil; timer?.invalidate(); timer = nil; directory = nil
-        known = nil; downloads.removeAll(); stalled.removeAll(); airDropSend = nil; running.removeAll(); recent.removeAll()
+        scanTask?.cancel()
+        scanTask = nil
+        scanner = nil
+        needsListing = false
+        source?.cancel()
+        source = nil
+        timer?.invalidate()
+        timer = nil
+        downloads.removeAll()
+        airDropSend = nil
+        if !running.isEmpty { running.removeAll() }
+        clearRecent()
+        accessProblem = nil
     }
-    func clearRecent() { recent.removeAll() }
+    func clearRecent() { if !recent.isEmpty { recent.removeAll() } }
 
     // MARK: AirDrop sent from the shelf
 
     func beginAirDropSend(count: Int) {
         airDropCount = count
-        airDropSend = TransferActivity(id: "airdrop-send", kind: .airDropSend, name: count == 1 ? String(localized: "Sending 1 file") : String(localized: "Sending \(count) files"))
+        airDropSend = TransferActivity(kind: .airDropSend, name: count == 1 ? String(localized: "Sending 1 file") : String(localized: "Sending \(count) files"))
         publish()
     }
     func cancelAirDropSend() { airDropSend = nil; publish() }
@@ -125,55 +137,73 @@ enum TransferScan {
 
     // MARK: Downloads folder
 
-    func scan() {
-        guard let directory, let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
-        let partials = TransferScan.partials(in: names)
-        var seen: Set<String> = []
-        for (partial, final) in partials {
-            seen.insert(final)
-            let url = directory.appendingPathComponent(partial)
-            if TransferScan.isStalled(lastWrite: TransferScan.lastWrite(of: url)) { downloads[final] = nil; stalled.insert(final); continue }
-            stalled.remove(final)
-            var activity = downloads[final] ?? TransferActivity(id: "download-\(final)", kind: .download, name: final)
-            activity.url = directory.appendingPathComponent(final)
-            if url.pathExtension.lowercased() == "download",
-               let data = try? Data(contentsOf: url.appendingPathComponent("Info.plist")),
-               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] {
-                (activity.fraction, activity.bytes) = TransferScan.safariProgress(plist)
-            } else {
-                activity.bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value
-            }
-            downloads[final] = activity
-        }
-        for (final, var activity) in downloads where !seen.contains(final) {
-            downloads[final] = nil
-            // The temporary name vanished: finished if the real file is there, otherwise cancelled.
-            if FileManager.default.fileExists(atPath: directory.appendingPathComponent(final).path) {
-                activity.state = .finished; activity.fraction = 1
-                finish(activity)
-            }
-        }
-        for final in stalled where !seen.contains(final) {
-            stalled.remove(final)
-            let url = directory.appendingPathComponent(final)
-            // Only a file that has just appeared: an old one of the same name left beside a stale partial isn't news.
-            if let known, !known.contains(final), FileManager.default.fileExists(atPath: url.path) {
-                finish(TransferActivity(id: "download-\(final)", kind: .download, name: final, fraction: 1, state: .finished, url: url))
-            }
-        }
-        // Files that appear whole (no temporary name) from AirDrop are recognised by the app that quarantined them.
-        let partialNames = Set(partials.flatMap { [$0.partial, $0.final] })
-        if let known {
-            for name in names where !known.contains(name) && !name.hasPrefix(".") && !partialNames.contains(name) {
-                let url = directory.appendingPathComponent(name)
-                if TransferScan.quarantineAgent(of: url) == "sharingd" {
-                    finish(TransferActivity(id: "airdrop-\(name)", kind: .airDropReceive, name: name, fraction: 1, state: .finished, url: url))
+    /// One in-flight read and at most one queued directory refresh. A timer tick
+    /// during a slow read can be dropped, but a directory event cannot.
+    private func requestScan(listDirectory: Bool) {
+        guard let scanner else { return }
+        if listDirectory { needsListing = true }
+        guard scanTask == nil else { return }
+        scanTask = Task { [weak self] in
+            guard let self, self.scanner === scanner else { return }
+            if self.source == nil {
+                let descriptor = await scanner.openDirectory()
+                guard self.scanner === scanner else {
+                    if descriptor >= 0 { close(descriptor) }
+                    return
                 }
+                guard descriptor >= 0 else {
+                    self.accessProblem = String(localized: "Brim can’t read the Downloads folder.")
+                    self.scanner = nil
+                    self.scanTask = nil
+                    return
+                }
+                self.watch(descriptor, scanner: scanner)
+            }
+            repeat {
+                let list = self.needsListing
+                self.needsListing = false
+                let result = await scanner.read(listDirectory: list)
+                guard self.scanner === scanner, !Task.isCancelled else { return }
+                if let result {
+                    if self.accessProblem != nil { self.accessProblem = nil }
+                    for index in self.recent.indices {
+                        if let url = self.recent[index].url, result.removed.contains(url.lastPathComponent) {
+                            self.recent[index].url = nil
+                        }
+                    }
+                    self.downloads = result.running
+                    self.publish()
+                    for activity in result.finished {
+                        guard self.scanner === scanner else { return }
+                        self.finish(activity)
+                    }
+                } else {
+                    self.accessProblem = String(localized: "Brim can’t read the Downloads folder.")
+                }
+            } while self.needsListing && self.scanner === scanner
+            if self.scanner === scanner { self.scanTask = nil }
+        }
+    }
+
+    private func watch(_ descriptor: Int32, scanner: DownloadScanner) {
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: [.write, .rename, .delete], queue: .main)
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.scanner === scanner else { return }
+                self.requestScan(listDirectory: true)
             }
         }
-        known = Set(names)
-        publish()
+        source.setCancelHandler { close(descriptor) }
+        self.source = source
+        source.resume()
     }
+
+    #if DEBUG
+    func scan() async {
+        requestScan(listDirectory: true)
+        await scanTask?.value
+    }
+    #endif
 
     private func finish(_ activity: TransferActivity) {
         recent.insert(activity, at: 0)
@@ -182,14 +212,14 @@ enum TransferScan {
     }
 
     private func publish() {
-        var next = downloads.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        var next = downloads
         if let airDropSend { next.insert(airDropSend, at: 0) }
         if next != running { running = next }
         // Progress inside a package or file can change without a directory event, so poll gently while a download
         // is arriving. An AirDrop send reports itself.
         if downloads.isEmpty { timer?.invalidate(); timer = nil }
         else if timer == nil {
-            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.scan() } }
+            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.requestScan(listDirectory: false) } }
             timer.tolerance = 0.3
             RunLoop.main.add(timer, forMode: .common); self.timer = timer
         }

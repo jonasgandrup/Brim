@@ -7,18 +7,26 @@ import AppKit
 /// pointer through; under the camera, or under the island itself, there's nothing else to point at.
 @MainActor final class PointerSensor {
     private var window: FloatingPanel?
+    private var placement: SensorPlacement?
     private let onPointer: @MainActor (CGPoint) -> Void
     init(onPointer: @escaping @MainActor (CGPoint) -> Void) { self.onPointer = onPointer }
 
     /// Puts the sensor over `frame`, under the island's own window so the island keeps its clicks. Nil takes it away.
     func place(_ frame: CGRect?, below island: NSWindow?) {
-        guard let frame, frame.width >= 1, frame.height >= 1 else { window?.orderOut(nil); return }
+        guard let frame, frame.width >= 1, frame.height >= 1 else {
+            placement = nil
+            if window?.isVisible == true { window?.orderOut(nil) }
+            return
+        }
         let window = self.window ?? make()
-        if window.frame != frame { window.setFrame(frame, display: false) }
+        if frame != window.frame && placement != SensorPlacement(requested: frame, actual: window.frame) {
+            window.setFrame(frame, display: false)
+            placement = SensorPlacement(requested: frame, actual: window.frame)
+        }
         guard !window.isVisible else { return }
         if let island, island.isVisible { window.order(.below, relativeTo: island.windowNumber) } else { window.orderFrontRegardless() }
     }
-    func remove() { window?.orderOut(nil); window = nil }
+    func remove() { window?.orderOut(nil); window = nil; placement = nil }
 
     private func make() -> FloatingPanel {
         let window = FloatingPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -32,6 +40,13 @@ import AppKit
         self.window = window
         return window
     }
+}
+
+/// AppKit rounds a half-point origin on odd-width cutouts. Accept the result
+/// until either the requested region or the actual window geometry moves.
+private struct SensorPlacement: Equatable {
+    let requested: CGRect
+    let actual: CGRect
 }
 
 private final class SensorView: NSView {

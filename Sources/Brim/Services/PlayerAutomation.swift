@@ -92,7 +92,7 @@ enum PlayerAutomation {
         var artwork: Data?
         if fields[4] == "local" { artwork = try? Data(contentsOf: artworkFile) }
         else if let url = URL(string: fields[4]), url.scheme == "https" {
-            // Artwork URL is supplied by Spotify. This is the app's only network request.
+            // The opt-in Spotify fallback fetches artwork only when the current cover is missing.
             var request = URLRequest(url: url); request.timeoutInterval = 5
             if let (data, response) = try? await URLSession.shared.data(for: request),
                let response = response as? HTTPURLResponse, response.statusCode == 200, data.count < 10_000_000 { artwork = data }

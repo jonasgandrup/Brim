@@ -1,27 +1,32 @@
 import SwiftUI
 
-/// Where the artwork can sit: beside the camera in the compact island, or in the player when expanded.
-enum ArtworkSlot: Hashable { case compact, expanded }
-
-/// Album art that fills whatever frame it's given, so one view can grow from the compact island into the player.
+/// One image plane for both sizes. All movement is outside the clip, so a cover
+/// swap can dissolve without resizing the artwork or changing its path.
 struct ArtworkTile: View {
     let image: NSImage?
-    /// The playing app's icon, for media that publishes no artwork.
-    var appIcon: NSImage? = nil
-    let radius: CGFloat
+    let appIcon: NSImage?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        if image == nil, let appIcon {
-            // An icon brings its own shape and margin, so it gets no tile behind it.
-            Image(nsImage: appIcon).resizable().scaledToFit().accessibilityHidden(true)
-        } else {
-            Color.white.opacity(0.07)
-                .overlay {
-                    if let image { Image(nsImage: image).resizable().scaledToFill() }
-                    else { Image(systemName: "waveform").font(.system(size: 14, weight: .light)).foregroundStyle(.tertiary) }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-                .accessibilityHidden(true)
+        ZStack {
+            if let image {
+                Image(nsImage: image).resizable().interpolation(.high).scaledToFill()
+                    .frame(width: PlayerGeometry.cover, height: PlayerGeometry.cover)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .id(ObjectIdentifier(image))
+                    .transition(.opacity)
+                    .blendMode(.plusLighter)
+            } else if let appIcon {
+                Image(nsImage: appIcon).resizable().scaledToFit()
+            } else {
+                Image(systemName: "music.note").font(.system(size: 34, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.75))
+            }
         }
+        .frame(width: PlayerGeometry.cover, height: PlayerGeometry.cover)
+        .compositingGroup()
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: image.map(ObjectIdentifier.init))
+        .accessibilityHidden(true)
     }
 }
 
@@ -77,12 +82,14 @@ struct IslandOverview: View {
                     if !mediaEnabled {
                         Button("Turn On", action: connectMedia).buttonStyle(.plain).font(.system(size: 11, weight: .semibold))
                             .padding(.horizontal, 9).padding(.vertical, 2).background(IslandStyle.raisedFill, in: Capsule())
+                    } else if media.sleepTimer.schedule != nil {
+                        SleepTimerMenu(media: media)
                     } else if media.offersPlayerAccess {
                         Button("Use Music & Spotify", action: allowPlayers).buttonStyle(.plain).font(.system(size: 11, weight: .semibold))
                             .padding(.horizontal, 9).padding(.vertical, 2).background(IslandStyle.raisedFill, in: Capsule()).fixedSize()
                     } else if media.pinnedPlayer != nil {
                         // A pinned player that stopped publishing can be unpinned right here.
-                        MediaPlayerControls(media: media)
+                        PlayerMenu(media: media)
                     }
                 }.font(.system(size: 11)).foregroundStyle(.secondary)
             }

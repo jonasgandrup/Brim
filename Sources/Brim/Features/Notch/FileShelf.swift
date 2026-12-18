@@ -30,7 +30,7 @@ final class FileShelf {
         let selected = selectedURLs.isEmpty ? files.prefix(1).map(\.url) : files.filter { selectedURLs.contains($0.url) }.map(\.url)
         return selected.filter { FileManager.default.fileExists(atPath: $0.path) }
     }
-    func select(_ urls: Set<URL>) { selectedURLs = urls.intersection(Set(files.map(\.url))) }
+    func select(_ urls: Set<URL>) { selectedURLs = Set(urls.map(\.standardizedFileURL)).intersection(Set(files.map(\.url))) }
     func removeSelection() { files.removeAll { selectedURLs.contains($0.url) }; selectedURLs.removeAll() }
     @discardableResult func add(_ urls: [URL]) -> Int {
         var next = files, inserted = 0

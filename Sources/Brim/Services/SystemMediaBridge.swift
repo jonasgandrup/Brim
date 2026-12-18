@@ -1,7 +1,7 @@
 import Foundation
 
 /// The current macOS Now Playing feed is not a public API. Keep compatibility access
-/// isolated in a short-lived scripting process; failure leaves the native adapters usable.
+/// isolated in a scripting process; failure leaves the native adapters usable.
 struct SystemMediaSnapshot: Decodable, Sendable {
     var available: Bool
     var title: String?
@@ -61,6 +61,21 @@ enum NowPlayingHelperLine: Equatable {
         default: self = .reply(line)
         }
     }
+
+    /// A cover can span hundreds of chunks. Search only new bytes and decode UTF-8 once per line.
+    static func consume(_ chunk: Data, partial: inout Data, handle: (Self) -> Void) {
+        var start = chunk.startIndex
+        while let newline = chunk[start...].firstIndex(of: 0x0A) {
+            partial.append(chunk[start..<newline])
+            let line = String(decoding: partial, as: UTF8.self)
+            // Reuse small metadata buffers without holding onto megabytes after an artwork reply.
+            if partial.count > 16_384 { partial = Data() }
+            else { partial.removeAll(keepingCapacity: true) }
+            handle(Self(line))
+            start = chunk.index(after: newline)
+        }
+        partial.append(chunk[start...])
+    }
 }
 
 /// One long-lived scripting process answers Now Playing reads over stdin/stdout, instead of a new
@@ -73,7 +88,20 @@ final class NowPlayingHelper: @unchecked Sendable {
     private var process: Process?
     private var input: FileHandle?
     private var buffer = Data()
-    private var pending: [(id: Int, continuation: CheckedContinuation<String?, Never>)] = []
+    private struct Request {
+        let id: Int
+        let continuation: CheckedContinuation<String?, Never>
+        let timeout: Task<Void, Never>
+    }
+    private var pending: [Request] = []
+    private let writer = DispatchQueue(label: "Brim.NowPlaying.write", qos: .userInitiated)
+    private let writeLine: @Sendable (FileHandle, Data) throws -> Void
+
+    init(writeLine: @escaping @Sendable (FileHandle, Data) throws -> Void = { try $0.write(contentsOf: $1) }) {
+        self.writeLine = writeLine
+    }
+    private var restart: Task<Void, Never>?
+    private var catchUpOnLaunch = false
     private var nextID = 0
     private var served = 0
     /// Until when the helper's answers aren't used after failing its check. It keeps running for its announcements, so
@@ -107,20 +135,34 @@ final class NowPlayingHelper: @unchecked Sendable {
         let failed = lock.withLock { distrustedUntil = ProcessInfo.processInfo.systemUptime + Self.distrustFor; let failed = tearDownLocked(); relaunchLaterLocked(); return failed }
         failed.forEach { $0.resume(returning: nil) }
     }
-    /// Keeps a helper up to announce changes while nothing asks it anything.
-    func listen() { lock.withLock { _ = launchIfNeededLocked() } }
-    /// Starts the helper now and keeps it up until `stop()`, so changes are announced with nothing asking every so often.
-    func keepListening() { lock.withLock { keepAlive = true; _ = launchIfNeededLocked() } }
-    /// One that keeps quitting right away waits longer each time, up to a minute.
-    private func relaunchLaterLocked() {
-        guard keepAlive else { return }
-        quickExits = ProcessInfo.processInfo.systemUptime - launchedAt < 30 ? min(quickExits + 1, 6) : 0
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + min(60, Double(1 << quickExits))) { [weak self] in
-            self?.lock.withLock { if self?.keepAlive == true { _ = self?.launchIfNeededLocked() } }
+    /// MediaService requests the initial snapshot itself. Only a *restart* needs a catch-up.
+    func keepListening() {
+        lock.withLock {
+            guard !keepAlive else { return }
+            keepAlive = true
+            quickExits = 0
+            _ = launchIfNeededLocked()
         }
     }
-    /// True for a new helper's first answer, then every ten minutes: time to compare it against a fresh one-shot
-    /// read. Each one-shot is a whole scripting launch, so this stays rare.
+
+    /// Reads during backoff can use the one-shot adapter but must not launch additional listeners.
+    private func relaunchLaterLocked() {
+        guard keepAlive, restart == nil else { return }
+        quickExits = ProcessInfo.processInfo.systemUptime - launchedAt < 30 ? min(quickExits + 1, 6) : 0
+        let delay = min(60, 1 << quickExits)
+        restart = Task.detached(priority: .utility) { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard let self else { return }
+            self.lock.withLock {
+                guard !Task.isCancelled, self.keepAlive else { return }
+                self.restart = nil
+                self.catchUpOnLaunch = true
+                _ = self.launchIfNeededLocked()
+            }
+        }
+    }
+    /// Only verify an established helper on a real read. Starting a second copy at launch
+    /// would compare two equally fresh instances and delay the first frame.
     static let verificationInterval: TimeInterval = 600
     func dueForVerification(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         lock.withLock {
@@ -128,48 +170,50 @@ final class NowPlayingHelper: @unchecked Sendable {
             lastVerified = now; return true
         }
     }
-    /// One request as plain ASCII, everything else written as JSON escapes: the helper decodes whatever a pipe read
-    /// hands it, and a chunk could otherwise end inside a character (a title in Danish, say) and spoil the line.
+    /// The helper frames complete lines as bytes before decoding UTF-8.
     static func requestLine(_ arguments: [String]) -> Data? {
-        guard let data = try? JSONSerialization.data(withJSONObject: arguments) else { return nil }
-        var line = ""
-        for unit in String(decoding: data, as: UTF8.self).utf16 {
-            if unit < 0x80, let scalar = Unicode.Scalar(unit) { line.unicodeScalars.append(scalar) } else { line += String(format: "\\u%04x", UInt32(unit)) }
-        }
-        return Data(line.utf8)
+        try? JSONSerialization.data(withJSONObject: arguments, options: .withoutEscapingSlashes)
     }
     func read(_ arguments: [String]) async -> String? {
-        guard let line = Self.requestLine(arguments) else { return nil }
+        guard !Task.isCancelled, let line = Self.requestLine(arguments) else { return nil }
         return await withCheckedContinuation { continuation in
-            let id: Int? = lock.withLock {
-                guard let input = launchIfNeededLocked() else { return nil }
+            let queued = lock.withLock {
+                guard let input = launchIfNeededLocked() else { return false }
                 nextID += 1
-                pending.append((nextID, continuation))
-                do { try input.write(contentsOf: line + Data([0x0A])) } catch {
-                    pending.removeLast(); return nil
+                let id = nextID
+                let timeout = Task.detached(priority: .utility) { [weak self] in
+                    do { try await Task.sleep(for: .seconds(4)) } catch { return }
+                    self?.failRequest(id, timedOut: true)
                 }
-                return nextID
+                pending.append(Request(id: id, continuation: continuation, timeout: timeout))
+                // A full pipe must never keep the timeout, reply handler or stop() from taking
+                // the lock. Enqueue in request order and only ever write to this launch's pipe.
+                writer.async { [weak self] in
+                    guard let self, self.lock.withLock({ self.input === input }) else { return }
+                    do { try self.writeLine(input, line + Data([0x0A])) }
+                    catch { self.failRequest(id, timedOut: false) }
+                }
+                return true
             }
-            guard let id else { continuation.resume(returning: nil); return }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 4) { [weak self] in self?.expire(id) }
+            if !queued { continuation.resume(returning: nil) }
         }
     }
-    private func expire(_ id: Int) {
+    private func failRequest(_ id: Int, timedOut: Bool) {
         let failed: [CheckedContinuation<String?, Never>] = lock.withLock {
             guard pending.contains(where: { $0.id == id }) else { return [] }
-            Log.media.notice("Now Playing helper didn’t answer in time; restarting it")
+            if timedOut { Log.media.notice("Now Playing helper didn’t answer in time; restarting it") }
             let failed = tearDownLocked(); relaunchLaterLocked(); return failed
         }
         failed.forEach { $0.resume(returning: nil) }
     }
     private func launchIfNeededLocked() -> FileHandle? {
+        guard keepAlive, restart == nil else { return nil }
         if served >= recycleAfter, pending.isEmpty { _ = tearDownLocked() }
         if let process, process.isRunning, let input { return input }
         // A helper that died before its end was handled leaves requests nothing will answer now.
         let orphaned = tearDownLocked()
         if !orphaned.isEmpty { DispatchQueue.global(qos: .utility).async { orphaned.forEach { $0.resume(returning: nil) } } }
-        // Only while Brim relies on it: a read finishing after Now Playing was turned off mustn't start one again.
-        guard keepAlive else { return nil }
+        launchedAt = ProcessInfo.processInfo.systemUptime
         launches += 1
         let launch = launches
         let process = Process()
@@ -186,8 +230,8 @@ final class NowPlayingHelper: @unchecked Sendable {
             Log.media.error("Couldn’t start the Now Playing helper: \(error.localizedDescription, privacy: .public)")
             relaunchLaterLocked(); return nil
         }
-        self.process = process; self.input = stdin.fileHandleForWriting; served = 0; buffer.removeAll(); lastVerified = -.infinity
-        launchedAt = ProcessInfo.processInfo.systemUptime
+        self.process = process; self.input = stdin.fileHandleForWriting; served = 0; buffer.removeAll()
+        lastVerified = launchedAt
         return input
     }
     private func receive(_ chunk: Data, from launch: Int) {
@@ -196,19 +240,18 @@ final class NowPlayingHelper: @unchecked Sendable {
         lock.withLock {
             // Late output from a helper already replaced would answer the new one's requests.
             guard launch == launches, process != nil else { return }
-            buffer.append(chunk)
-            while let newline = buffer.firstIndex(of: 0x0A) {
-                let line = String(decoding: buffer[buffer.startIndex..<newline], as: UTF8.self)
-                buffer.removeSubrange(buffer.startIndex...newline)
-                switch NowPlayingHelperLine(line) {
-                // A new helper missed whatever happened before it started, so it counts as a change too.
-                case .listening: changed = changeHandler
+            NowPlayingHelperLine.consume(chunk, partial: &buffer) { line in
+                switch line {
+                case .listening:
+                    if catchUpOnLaunch { changed = changeHandler; catchUpOnLaunch = false }
                 case .changed: changed = changeHandler
                 case .ignored: break
                 case .reply(let text):
-                    guard !pending.isEmpty else { continue }
+                    guard !pending.isEmpty else { return }
                     served += 1
-                    replies.append((pending.removeFirst().continuation, text))
+                    let request = pending.removeFirst()
+                    request.timeout.cancel()
+                    replies.append((request.continuation, text))
                 }
             }
         }
@@ -224,14 +267,24 @@ final class NowPlayingHelper: @unchecked Sendable {
     }
     /// Stops the helper and hands back every waiting request so the caller can fail them outside the lock.
     private func tearDownLocked() -> [CheckedContinuation<String?, Never>] {
-        let waiting = pending.map(\.continuation)
+        let waiting = pending.map { request in
+            request.timeout.cancel()
+            return request.continuation
+        }
         pending.removeAll()
-        try? input?.close()
         if let process, process.isRunning { process.terminate() }
+        if let input { writer.async { try? input.close() } }
         process = nil; input = nil; buffer.removeAll()
         return waiting
     }
-    func stop() { let failed = lock.withLock { keepAlive = false; return tearDownLocked() }; failed.forEach { $0.resume(returning: nil) } }
+    func stop() {
+        let failed = lock.withLock {
+            keepAlive = false
+            restart?.cancel(); restart = nil; catchUpOnLaunch = false
+            return tearDownLocked()
+        }
+        failed.forEach { $0.resume(returning: nil) }
+    }
 }
 
 enum SystemMediaBridge {
@@ -245,15 +298,20 @@ enum SystemMediaBridge {
         try { return ObjC.unwrap(path.data.base64EncodedStringWithOptions(0)); } catch (_) { return ''; }
     }
     function targetedController(path) {
-        const request = $.NSClassFromString('MRNowPlayingRequest').alloc.initWithPlayerPath(path);
+        const request = requestClass.alloc.initWithPlayerPath(path);
         const controller = $.NSClassFromString('MRNowPlayingController').alloc.initWithDestination(request.destination);
         // Never fall back to the route controller if this runtime cannot bind a player.
         if (!controller.playerPath.isEqual(path)) return null;
         return controller;
     }
+    // Cache the class only. The route, player path and capabilities can all
+    // change between reads, including between showing and using a control.
+    let requestClass;
     function frameworkReady() {
+        if (requestClass) return true;
         const bundle = $.NSBundle.bundleWithPath('/System/Library/PrivateFrameworks/MediaRemote.framework');
-        return !!bundle.load && !!$.NSClassFromString('MRNowPlayingRequest');
+        if (bundle.load) requestClass=$.NSClassFromString('MRNowPlayingRequest');
+        return !!requestClass;
     }
     """#
     static let playerFunctions = #"""
@@ -265,12 +323,22 @@ enum SystemMediaBridge {
         const data = $.NSData.alloc.initWithBase64EncodedStringOptions(encoded,0);
         return $.NSClassFromString('MRPlayerPath').alloc.initWithData(data);
     }
+    // Only targeted reads and commands need AppKit. Resolve the one class we use
+    // without importing the whole framework's scripting metadata into the helper.
+    let runningApplication;
+    function runningPlayer(pid) {
+        if (!runningApplication) {
+            if (!$.NSBundle.bundleWithPath('/System/Library/Frameworks/AppKit.framework').load) return null;
+            runningApplication = $.NSClassFromString('NSRunningApplication');
+        }
+        return runningApplication.runningApplicationWithProcessIdentifier(pid);
+    }
     function bound(path) {
         const source = String(scalar(path.client,'bundleIdentifier') || '');
         const pid = Number(scalar(path.client,'processIdentifier'));
-        const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+        const app = runningPlayer(pid);
         if (!app || !app.bundleIdentifier || ObjC.unwrap(app.bundleIdentifier) !== source || app.terminated) return null;
-        const request = $.NSClassFromString('MRNowPlayingRequest');
+        const request = requestClass;
         if (request.localNowPlayingPlayerPath.isEqual(path)) {
             return {path:path, info:request.localNowPlayingItem.nowPlayingInfo, commands:request.localSupportedCommands, close:function(){}};
         }
@@ -288,21 +356,77 @@ enum SystemMediaBridge {
         return {path:response.playerPath, info:info, commands:response.supportedCommands,
                 rate:scalar(response,'playbackRate'), close:function(){controller.endLoadingUpdates;}};
     }
+    // Some players publish an artwork ID and dimensions, but no bytes. Ask for the
+    // current item only, on the same player path. No URL fetch or lasting subscription.
+    let missedCover = '', missedTwice = false;
+    function requestedCover(path, result, artworkID) {
+        const k='kMRMediaRemoteNowPlayingInfo';
+        if (!result.title || !artworkID || !result.playerPath) return null;
+        const key=JSON.stringify([result.playerPath,result.identifier,result.title,artworkID]);
+        // A later announcement can complete a late cover. Repeated position updates
+        // must not keep asking for an image the player cannot supply.
+        if (key===missedCover && missedTwice) return null;
+        missedTwice = key===missedCover;
+        missedCover = key;
+        const destination=requestClass.alloc.initWithPlayerPath(path).destination;
+        const config=$.NSClassFromString('MRNowPlayingControllerConfiguration').alloc.initWithDestination(destination);
+        const queue=$.NSClassFromString('MRPlaybackQueueRequest').defaultPlaybackQueueRequest;
+        queue.artworkWidth=128; queue.artworkHeight=128;
+        config.requestPlaybackQueue=true; config.playbackQueueRequest=queue;
+        const controller=$.NSClassFromString('MRNowPlayingController').alloc.initWithConfiguration(config);
+        if (!controller.playerPath.isEqual(path)) return null;
+        try {
+            controller.beginLoadingUpdates;
+            for (const delay of [0.005,0.030]) {
+                $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(delay));
+                const response=controller.response;
+                if (!response || response.isNil()) continue;
+                if (!response.playerPath.isEqual(path)) return null;
+                const info=response.playbackQueue.nowPlayingInfo;
+                if (!info || info.isNil()) continue;
+                if (identity(info)!==result.identifier || scalar(info,k+'Title')!==result.title ||
+                    scalar(info,k+'ArtworkIdentifier')!==artworkID) return null;
+                const data=info.objectForKey(k+'ArtworkData');
+                if (data && data.length>0 && data.length<2000000) {
+                    missedCover=''; missedTwice=false;
+                    return data;
+                }
+            }
+        } finally { controller.endLoadingUpdates; }
+        return null;
+    }
+    function supportsSeek(commands) {
+        try {
+            const count=Number(commands.count);
+            for (let i=0;i<count;i++) {
+                const c=commands.objectAtIndex(i);
+                if (Number(scalar(c,'command'))===24 && scalar(c,'enabled')===true) return true;
+            }
+        } catch(_) {}
+        return false;
+    }
     function snapshotFrom(value, held) {
-        const path=value.path, info=value.info, k='kMRMediaRemoteNowPlayingInfo';
+        const path=value.path, client=path.client, info=value.info, k='kMRMediaRemoteNowPlayingInfo';
         let rate=scalar(info,k+'PlaybackRate');
         if (rate===null) rate=value.rate;
         if (rate===undefined || rate===null) rate=0;
         let position=scalar(info,k+'ElapsedTime');
         const timestamp=scalar(info,k+'Timestamp');
         if (position!==null && rate>0 && timestamp && typeof timestamp.getTime==='function') position+=Math.max(0,(Date.now()-timestamp.getTime())/1000)*rate;
-        const result={available:true,title:scalar(info,k+'Title'),artist:scalar(info,k+'Artist'),source:scalar(path.client,'bundleIdentifier'),parentSource:scalar(path.client,'parentApplicationBundleIdentifier'),sourceName:scalar(path.client,'displayName'),
-                      processID:Number(scalar(path.client,'processIdentifier')), playerPath:pathData(path),identifier:identity(info),rate:rate,duration:scalar(info,k+'Duration'),position:position,canSeek:false};
-        try { const commands=value.commands; for(let i=0;i<commands.count;i++){const c=commands.objectAtIndex(i);if(Number(scalar(c,'command'))===24 && scalar(c,'enabled')===true)result.canSeek=true;} } catch(_){}
-        // A cover Brim already has is only mentioned: sending it again is megabytes of text for nothing. Same key as MediaCoverCache.
-        try {const art=info.objectForKey(k+'ArtworkData');if(art && art.length>0 && art.length<2000000){
-            if(held && held.indexOf(String(result.source||'system.nowplaying')+'\n'+result.title+'\n'+result.identifier)>=0)result.coverHeld=true;
-            else result.artwork=ObjC.unwrap(art.base64EncodedStringWithOptions(0));}}catch(_){}
+        const result={available:true,title:scalar(info,k+'Title'),artist:scalar(info,k+'Artist'),source:scalar(client,'bundleIdentifier'),parentSource:scalar(client,'parentApplicationBundleIdentifier'),sourceName:scalar(client,'displayName'),
+                      processID:Number(scalar(client,'processIdentifier')), playerPath:pathData(path),identifier:identity(info),rate:rate,duration:scalar(info,k+'Duration'),position:position,canSeek:supportsSeek(value.commands)};
+        if (held===null) return result; // Sleep timer checks need no image.
+        // A held cover costs no additional request or image transfer. Use inline data first.
+        try {
+            const key=String(result.source||'system.nowplaying')+'\n'+result.title+'\n'+result.identifier;
+            if (held && held(key)) result.coverHeld=true;
+            else {
+                const inline=info.objectForKey(k+'ArtworkData');
+                const art=inline && inline.length>0 && inline.length<2000000 ? inline :
+                    requestedCover(path,result,scalar(info,k+'ArtworkIdentifier'));
+                if (art) result.artwork=ObjC.unwrap(art.base64EncodedStringWithOptions(0));
+            }
+        } catch(_) {} // Older runtimes can still supply metadata and use the native adapters.
         return result;
     }
     """#
@@ -311,9 +435,9 @@ enum SystemMediaBridge {
         if (!frameworkReady()) return JSON.stringify({available:false});
         let value;
         try {
-            const request=$.NSClassFromString('MRNowPlayingRequest');
+            const request=requestClass;
             if (argv.length>=2) {
-                const app=$.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(argv[1]));
+                const app=runningPlayer(Number(argv[1]));
                 if (!app || !app.bundleIdentifier || ObjC.unwrap(app.bundleIdentifier)!==argv[0] || app.terminated) return JSON.stringify({available:true});
                 const client=$.NSClassFromString('MRClient').alloc.initWithProcessIdentifierBundleIdentifier(Number(argv[1]),argv[0]);
                 const path=$.NSClassFromString('MRPlayerPath').alloc.initWithOriginClientPlayer(request.localNowPlayingPlayerPath.origin,client,$());
@@ -329,40 +453,102 @@ enum SystemMediaBridge {
         finally {if(value)value.close();}
     }
     """#
-    static let readScript = bootstrap + "ObjC.import('AppKit');" + playerFunctions + readFunction + "\nfunction run(argv) { return readOnce(argv); }"
+    static let readScript = bootstrap + playerFunctions + readFunction + "\nfunction run(argv) { return readOnce(argv); }"
+    private static let timingScript = bootstrap + playerFunctions + readFunction + "\nfunction run(argv) { return readOnce(argv, null); }"
+    /// Avoid allocating an NSString per pipe read in JavaScript for Automation.
+    /// Keep only an incomplete line. Most reads are one complete request.
+    static let requestFraming = #"""
+    function requestReader(receive) {
+        const newline=$('\n').dataUsingEncoding($.NSUTF8StringEncoding);
+        let partial=null;
+        return function(data) {
+            const size=Number(data.length);
+            let start=0;
+            while (start<size) {
+                const end=data.rangeOfDataOptionsRange(newline,0,$.NSMakeRange(start,size-start));
+                if (!Number(end.length)) {
+                    if (!partial) partial=$.NSMutableData.data;
+                    partial.appendData(start===0 ? data : data.subdataWithRange($.NSMakeRange(start,size-start)));
+                    break;
+                }
+                const next=Number(end.location)+1;
+                let line=start===0 && next===size ? data : data.subdataWithRange($.NSMakeRange(start,next-start));
+                start=next;
+                if (partial) {
+                    partial.appendData(line);
+                    line=partial;
+                    partial=null;
+                }
+                receive(line);
+            }
+        };
+    }
+    """#
     /// The helper: one JSON argument array per input line, one JSON reply per output line, in order. A read is
     /// `["read", source, process, covers held...]`, with no source for whatever macOS shows. It also listens
     /// for MediaRemote's change notifications, which macOS delivers to this Apple tool but not to Brim, and writes
     /// `changed` once a burst of them settles, so Brim reads when something happens instead of asking every few seconds.
     /// `listening` on its first line says the notifications are on.
-    static let serveScript = bootstrap + "ObjC.import('AppKit');" + playerFunctions + readFunction + commandFunction + seekFunction + #"""
+    static let serveScript = bootstrap + playerFunctions + readFunction + commandFunction + seekFunction + requestFraming + #"""
     function run() {
         const input=$.NSFileHandle.fileHandleWithStandardInput, output=$.NSFileHandle.fileHandleWithStandardOutput;
-        let buffer='', done=false, changedAt=0, lastAt=0, announcedAt=0;
+        let done=false, changedAt=0, lastAt=0, announcedAt=0;
         function write(text) { output.writeData($(String(text).replace(/\n/g,' ')+'\n').dataUsingEncoding($.NSUTF8StringEncoding)); }
-        function answer(data) {
-            if (!data || Number(data.length)===0) { done=true; return; }
-            buffer+=ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data,$.NSUTF8StringEncoding));
-            let index;
-            while ((index=buffer.indexOf('\n'))>=0) {
-                const line=buffer.slice(0,index); buffer=buffer.slice(index+1);
-                // Let MediaRemote deliver any queued updates before answering.
-                $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.01));
-                let reply;
-                try { const request=JSON.parse(line); reply=request[0]==='command'?sendCommand(request.slice(1)):request[0]==='seek'?sendSeek(request.slice(1)):readOnce(request[1]?request.slice(1,3):[],request.slice(3)); } catch(_) { reply=JSON.stringify({available:false}); }
-                write(reply);
-            }
-        }
-        ObjC.registerSubclass({name:'BrimNowPlayingHelper', methods:{'received:':{types:['void',['id']], implementation:function(note) {
-            const name=String(ObjC.unwrap(note.name));
-            if (name==='NSFileHandleReadCompletionNotification') {
-                answer(note.userInfo.objectForKey('NSFileHandleNotificationDataItem'));
-                if (!done) input.readInBackgroundAndNotify;
-            } else if (/NowPlaying|IsPlaying|PlaybackState|ActivePlayer/.test(name)) {
-                lastAt=Date.now(); if (!changedAt) changedAt=lastAt;
-            }
-        }}}});
-        $.NSNotificationCenter.defaultCenter.addObserverSelectorNameObject($.BrimNowPlayingHelper.alloc.init,'received:',$(),$());
+        const answer=requestReader(function(line) {
+            // Let MediaRemote deliver queued updates before answering.
+            $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.01));
+            let reply;
+            try {
+                const request=$.NSJSONSerialization.JSONObjectWithDataOptionsError(line,0,null);
+                const tag=ObjC.unwrap(request.firstObject);
+                switch (tag) {
+                case 'command': reply=sendCommand(ObjC.deepUnwrap(request).slice(1)); break;
+                case 'seek': reply=sendSeek(ObjC.deepUnwrap(request).slice(1)); break;
+                case 'read':
+                case 'timing':
+                    const source=ObjC.unwrap(request.objectAtIndex(1));
+                    const target=source?[source,ObjC.unwrap(request.objectAtIndex(2))]:[];
+                    // Cover keys contain two newlines and cannot equal a read header field.
+                    // Check them in place instead of copying every cached title into JavaScript.
+                    reply=readOnce(target,tag==='timing'?null:key=>request.containsObject(key));
+                    break;
+                default: reply=JSON.stringify({available:false});
+                }
+            } catch(_) { reply=JSON.stringify({available:false}); }
+            write(reply);
+        });
+        ObjC.registerSubclass({name:'BrimNowPlayingHelper', methods:{
+            'received:':{types:['void',['id']], implementation:function(note) {
+                const data=note.userInfo.objectForKey('NSFileHandleNotificationDataItem');
+                if (!data || !Number(data.length)) { done=true; return; }
+                answer(data);
+                input.readInBackgroundAndNotify;
+            }},
+            'changed:':{types:['void',['id']], implementation:function(note) {
+                lastAt=nowMS(); if (!changedAt) changedAt=lastAt;
+            }}
+        }});
+        // Selector registrations are weak. Keep the receiver live through the last turn of the run loop:
+        // losing it silences both playback events and stdin without exiting the helper.
+        const observer=$.BrimNowPlayingHelper.alloc.init;
+        const processInfo=$.NSProcessInfo.processInfo;
+        function nowMS() { return processInfo.systemUptime * 1000; }
+        const center=$.NSNotificationCenter.defaultCenter;
+        center.addObserverSelectorNameObject(observer,'received:',$('NSFileHandleReadCompletionNotification'),input);
+        // Keep per-player events for pinned and background players. The global events handle
+        // changes of route or session. Ignore duplicate origin, queue and display-name events.
+        for (const name of [
+            'kMRMediaRemoteNowPlayingInfoDidChangeNotification',
+            'kMRMediaRemotePlayerNowPlayingInfoDidChangeNotification',
+            'kMRMediaRemoteNowPlayingApplicationDidChangeNotification',
+            'kMRMediaRemoteNowPlayingApplicationIsPlayingDidChangeNotification',
+            'kMRMediaRemoteNowPlayingApplicationPlaybackStateDidChangeNotification',
+            'kMRMediaRemotePlayerIsPlayingDidChangeNotification',
+            '_MRMediaRemotePlayerPlaybackStateDidChangeNotification',
+            'kMRMediaRemoteActivePlayerPathsDidChange',
+            'kMRMediaRemoteNowPlayingPlayerDidChange',
+            'kMRMediaRemoteActivePlayerDidChange'
+        ]) center.addObserverSelectorNameObject(observer,'changed:',$(name),$());
         try {
             if (frameworkReady()) {
                 ObjC.bindFunction('MRMediaRemoteRegisterForNowPlayingNotifications',['void',['id']]);
@@ -375,12 +561,17 @@ enum SystemMediaBridge {
         // change is read when it's done rather than halfway; a burst that goes on is still reported every 0.6
         // seconds, and never more than every 0.3.
         while (!done) {
-            const now=Date.now();
-            const wait=changedAt ? Math.max(10, Math.min(lastAt+150, changedAt+600)-now, announcedAt+300-now) : 3600000;
-            $.NSRunLoop.currentRunLoop.runModeBeforeDate($.NSDefaultRunLoopMode,$.NSDate.dateWithTimeIntervalSinceNow(wait/1000));
-            const later=Date.now();
-            if (changedAt && (later-lastAt>=150 || later-changedAt>=600) && later-announcedAt>=300) { write('changed'); changedAt=0; announcedAt=later; }
+            let deadline=$.NSDate.distantFuture;
+            if (changedAt) {
+                const due=Math.max(Math.min(lastAt+150,changedAt+600),announcedAt+300);
+                deadline=$.NSDate.dateWithTimeIntervalSinceNow(Math.max(10,due-nowMS())/1000);
+            }
+            $.NSRunLoop.currentRunLoop.runModeBeforeDate($.NSDefaultRunLoopMode,deadline);
+            if (!changedAt) continue;
+            const later=nowMS();
+            if ((later-lastAt>=150 || later-changedAt>=600) && later-announcedAt>=300) { write('changed'); changedAt=0; announcedAt=later; }
         }
+        $.NSNotificationCenter.defaultCenter.removeObserver(observer);
         return '';
     }
     """#
@@ -405,7 +596,7 @@ enum SystemMediaBridge {
         } catch(_){return 'failed';} finally {if(value)value.close();}
     }
     """#
-    static let commandScript = bootstrap + "ObjC.import('AppKit');" + playerFunctions + commandFunction + "\nfunction run(argv) { return sendCommand(argv); }"
+    static let commandScript = bootstrap + playerFunctions + commandFunction + "\nfunction run(argv) { return sendCommand(argv); }"
     /// Through the helper when it's up, so a click doesn't wait for a scripting launch. A helper that doesn't answer is
     /// a failure, never a reason to try again: the first attempt may have worked, and skipping twice is worse.
     private static func perform(_ tag: String, script: String, arguments: [String]) async -> (String, Bool) {
@@ -433,9 +624,7 @@ enum SystemMediaBridge {
             if(!value.path.isEqual(path) || String(scalar(value.info,'kMRMediaRemoteNowPlayingInfoTitle') || '')!==argv[1] || identity(value.info)!==argv[2])return 'item-changed';
             const duration=Number(scalar(value.info,'kMRMediaRemoteNowPlayingInfoDuration')),position=Number(argv[3]);
             if(!Number.isFinite(duration)||duration<=0||!Number.isFinite(position)||position<0||position>duration)return 'invalid';
-            let supported=false;const commands=value.commands;
-            for(let i=0;i<commands.count;i++){const c=commands.objectAtIndex(i);if(Number(scalar(c,'command'))===24&&scalar(c,'enabled')===true)supported=true;}
-            if(!supported)return 'unsupported';
+            if(!supportsSeek(value.commands))return 'unsupported';
             const controller=targetedController(path);if(!controller)return 'unavailable';
             const options=$.NSDictionary.dictionaryWithObjectForKey($.NSNumber.numberWithDouble(position),'kMRMediaRemoteOptionPlaybackPosition');
             if(argv[4]==='validate')return 'validated';
@@ -443,7 +632,7 @@ enum SystemMediaBridge {
         }catch(_){return 'failed';}finally{if(value)value.close();}
     }
     """#
-    static let seekScript = bootstrap + "ObjC.import('AppKit');" + playerFunctions + seekFunction + "\nfunction run(argv) { return sendSeek(argv); }"
+    static let seekScript = bootstrap + playerFunctions + seekFunction + "\nfunction run(argv) { return sendSeek(argv); }"
     static func seek(_ request: MediaSeekRequest, validateOnly: Bool = false) async -> Bool {
         guard request.position.isFinite, request.position >= 0 else { return false }
         let (result, success) = await perform("seek", script: seekScript,
@@ -455,27 +644,45 @@ enum SystemMediaBridge {
         await read([player.source, String(player.processID)], coversHeld: coversHeld)
     }
     static func snapshot(coversHeld: [String] = []) async -> SystemMediaSnapshot? { await read([], coversHeld: coversHeld) }
+    static func timingSnapshot(for player: MediaPlayer) async -> SystemMediaSnapshot? {
+        await read([player.source, String(player.processID)], coversHeld: nil)
+    }
     private static func decode(_ text: String?) -> SystemMediaSnapshot? {
         guard let data = text?.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(SystemMediaSnapshot.self, from: data)
     }
-    static func oneShotSnapshot(_ arguments: [String]) async -> SystemMediaSnapshot? {
-        let (text, success) = await MediaScriptRunner.run(readScript, javaScript: true, arguments: arguments)
+    private static func oneShotSnapshot(_ arguments: [String], artwork: Bool) async -> SystemMediaSnapshot? {
+        guard !Task.isCancelled else { return nil }
+        let (text, success) = await MediaScriptRunner.run(artwork ? readScript : timingScript, javaScript: true, arguments: arguments)
         return success ? decode(text) : nil
     }
-    /// A one-shot read always carries the cover: there's one every ten minutes, or while the helper isn't trusted.
-    private static func read(_ arguments: [String], coversHeld: [String]) async -> SystemMediaSnapshot? {
+    /// A nil cover list requests timing and identity only, including on the fallback path.
+    private static func read(_ arguments: [String], coversHeld: [String]?) async -> SystemMediaSnapshot? {
         let helper = NowPlayingHelper.shared
-        let request = ["read"] + (arguments.isEmpty ? ["", ""] : arguments) + coversHeld
-        guard helper.trusted else { helper.listen(); return await oneShotSnapshot(arguments) }
-        guard let fromHelper = decode(await helper.read(request)) else { return await oneShotSnapshot(arguments) }
-        guard helper.dueForVerification(), let fresh = await oneShotSnapshot(arguments), !agrees(fromHelper, fresh) else { return fromHelper }
+        let artwork = coversHeld != nil
+        let request = [artwork ? "read" : "timing"] + (arguments.isEmpty ? ["", ""] : arguments) + (coversHeld ?? [])
+        guard !Task.isCancelled else { return nil }
+        guard helper.trusted else { return await oneShotSnapshot(arguments, artwork: artwork) }
+        guard let fromHelper = decode(await helper.read(request)) else { return await oneShotSnapshot(arguments, artwork: artwork) }
+        guard helper.dueForVerification(), let fresh = await oneShotSnapshot(arguments, artwork: artwork), !agrees(fromHelper, fresh) else { return fromHelper }
         // Playback can change between the two reads, so one mismatch proves nothing: compare a second pair. Not trusting
         // the helper sends every later read through a scripting launch of its own.
-        guard let again = decode(await helper.read(request)), let confirm = await oneShotSnapshot(arguments) else { return fresh }
+        guard let again = decode(await helper.read(request)), let confirm = await oneShotSnapshot(arguments, artwork: artwork) else {
+            return fresh.available ? fresh : fromHelper
+        }
         if agrees(again, confirm) { return again }
-        helper.distrust(reason: "a long-lived read disagreed with a fresh one, twice")
-        return confirm
+        // During rapid skips both pairs can span different tracks. Only quarantine
+        // a helper that stayed put while two fresh reads agreed on a different state.
+        if confirmsStaleHelper(first: fromHelper, fresh: fresh, second: again, confirm: confirm) {
+            helper.distrust(reason: "two stable reads disagreed with matching fresh snapshots")
+        }
+        return confirm.available ? confirm : again
+    }
+    static func confirmsStaleHelper(first: SystemMediaSnapshot, fresh: SystemMediaSnapshot,
+                                    second: SystemMediaSnapshot, confirm: SystemMediaSnapshot) -> Bool {
+        guard fresh.available, confirm.available,
+              ![first, fresh, second, confirm].contains(where: { $0.changing == true }) else { return false }
+        return agrees(first, second) && agrees(fresh, confirm) && !agrees(second, confirm)
     }
     /// The parts that would make the island show the wrong thing. Position naturally drifts between reads.
     static func agrees(_ a: SystemMediaSnapshot, _ b: SystemMediaSnapshot) -> Bool {

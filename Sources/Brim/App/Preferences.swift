@@ -43,7 +43,7 @@ enum SwitcherShortcut: String, CaseIterable, Identifiable {
 final class Preferences {
     private let defaults: UserDefaults
     private static let initial: [String: Any] = [
-        "toolShortcutsEnabled": true, "notchEnabled": true, "switcherEnabled": false, "scaleEnabled": false,
+        "automaticUpdateChecks": false, "toolShortcutsEnabled": true, "notchEnabled": true, "switcherEnabled": false, "scaleEnabled": false,
         "lidEffectEnabled": false, "hoverToExpand": true, "showOnExternal": false,
         "followActiveDisplay": false, "shortcut": "command", "includeMinimized": true, "chargingFeedback": true,
         "chargeTarget": 80, "lowBatteryAlert": 20, "lidFoldStyle": "duo",
@@ -54,6 +54,7 @@ final class Preferences {
         "smallNotices": true, "openWhenIdle": false, "showFiles": false, "showClipboard": false, "showClock": false,
         "sectionShortcuts": false, "menuLockMac": false,
     ]
+    var automaticUpdateChecks: Bool { didSet { save(automaticUpdateChecks, "automaticUpdateChecks") } }
     var toolShortcutsEnabled: Bool { didSet { save(toolShortcutsEnabled, "toolShortcutsEnabled") } }
     /// The shortcuts for each section, on top of the one that opens the island.
     var sectionShortcuts: Bool { didSet { save(sectionShortcuts, "sectionShortcuts") } }
@@ -122,6 +123,7 @@ final class Preferences {
             if let raw = defaults.string(forKey: key), let value = T(rawValue: raw) { return value }
             return fallback
         }
+        automaticUpdateChecks = flag("automaticUpdateChecks")
         toolShortcutsEnabled = flag("toolShortcutsEnabled")
         sectionShortcuts = flag("sectionShortcuts")
         playerAccess = flag("playerAccess")
@@ -205,7 +207,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     static var sidebar: [SettingsPage] { allCases.filter { $0 != .welcome } }
     var symbol: String {
         switch self {
-        case .welcome: "sparkles"
+        case .welcome: "waveform"
         case .general: "gearshape.fill"
         case .notch: "capsule.fill"
         case .switcher: "rectangle.on.rectangle"
@@ -216,7 +218,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     /// The tile color behind the sidebar icon, as in System Settings.
     var tint: Color {
         switch self {
-        case .welcome: .purple
+        case .welcome: .black
         case .general: .gray
         case .notch: .black
         case .switcher: .blue

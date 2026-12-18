@@ -22,7 +22,9 @@ What's happening sits on either side of the camera, and it stays out of your way
 - **Click to go there.** Click the music to jump to the app that's playing it. Hover to open the island instead.
 - **It makes room for menus.** If a menu or status icon is under the activity, reaching for it makes the activity step aside.
 
-Two things at once? The second one parts from the island into its own bubble, just like on iPhone:
+Swipe sideways across the open tab bar to switch sections, or swipe a notice to dismiss it. Swiping the compact island hides the current activities. A new download or export brings it back, even while the previous job is still running.
+
+With music playing, a timer or transfer gets its own bubble beside the notch. Hover over the bubble to open its controls. If all three are running, the timer gets the bubble and the transfer stays in the activity tab.
 
 <p align="center"><img src="docs/images/dual-activities.png" alt="Music beside the notch, with a timer in a small round bubble next to it" width="100%"></p>
 
@@ -116,8 +118,8 @@ Two experiments that lean on your Mac's sensors. Fun, and a little unpredictable
 **[Download Brim](https://github.com/jonasgandrup/Brim/releases/latest)** for a Mac with Apple Silicon and macOS 14 or later. Macs with a notch get the most from it, and other displays can show a floating island if you turn that on.
 
 1. Open the disk image and drag Brim to Applications.
-2. Open Brim. macOS will say it can't verify the app, because Brim isn't notarized by Apple yet. Close that message.
-3. Go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. You only do this once.
+2. Open Brim from Applications. The published 0.4.2 download is locally signed. If macOS cannot verify it, you can build from source below.
+3. In builds with **Settings → General → Software Update**, use Check Now to check GitHub manually. Daily checks are opt-in. Local builds link to the release. Compatible Developer ID builds in Applications can install verified updates when you choose **Update and Restart**.
 
 Prefer to build it yourself? You only need Apple's free Command Line Tools:
 

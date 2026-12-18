@@ -149,7 +149,7 @@ private actor TimerCommands {
     let recorder = TimerCommands()
     let media = MediaService()
     media.playersReader = { [playerA, playerB] }
-    media.playerReader = { session($0, title: "A later track") }
+    media.sleepTimer.readTrack = { session($0, title: "A later track") }
     media.playbackTransport = { request, _ in await recorder.send(request) }
     media.updatePlayers([playerA, playerB]); media.apply(session(playerA))
     media.startSleepTimer(minutes: 15)
@@ -168,12 +168,12 @@ private actor TimerCommands {
     let media = MediaService()
     media.updatePlayers([playerA]); media.apply(session(playerA))
     media.playbackTransport = { request, _ in await recorder.send(request) }
-    media.playerReader = { _ in session(.init(source: playerA.source, name: playerA.name, processID: 999)) }
+    media.sleepTimer.readTrack = { _ in session(.init(source: playerA.source, name: playerA.name, processID: 999)) }
     media.startSleepTimer(minutes: 15)
     await media.sleepTimer.check(at: Date().addingTimeInterval(901))
     #expect(await recorder.requests.isEmpty)
     #expect(media.sleepTimer.status?.contains("couldn’t") == true)
-    media.playerReader = { session($0, rate: 0) }
+    media.sleepTimer.readTrack = { session($0, rate: 0) }
     media.startSleepTimer(minutes: 15)
     await media.sleepTimer.check(at: Date().addingTimeInterval(901))
     #expect(await recorder.requests.isEmpty)
@@ -263,7 +263,7 @@ private actor TimerCommands {
     media.updatePlayers([playerA, playerB])
     var start = session(playerA); start.position = 199
     media.apply(start)
-    media.playerReader = { player in var ended = session(player); ended.position = 200; return ended }
+    media.sleepTimer.readTrack = { player in var ended = session(player); ended.position = 200; return ended }
     media.playbackTransport = { request, _ in await recorder.send(request) }
     #expect(media.canSleepAtTrackEnd)
     media.startTrackEndSleepTimer()
@@ -401,6 +401,19 @@ private actor PlaybackFeed {
     media.stop()
 }
 
+@Test func largeArtworkRepliesAndSplitUnicodeStayInOrder() {
+    var partial = Data()
+    var replies: [NowPlayingHelperLine] = []
+    let payload = "🎵" + String(repeating: "A", count: 2_000_000)
+    let bytes = Data(("listening\n" + payload + "\nchanged\nnext\n").utf8)
+    // Split the emoji and the large payload, then deliver several lines in the final chunk.
+    for chunk in [bytes[..<12], bytes[12..<100_000], bytes[100_000...]] {
+        NowPlayingHelperLine.consume(chunk, partial: &partial) { replies.append($0) }
+    }
+    #expect(replies == [.listening, .reply(payload), .changed, .reply("next")])
+    #expect(partial.isEmpty)
+}
+
 @Test func helperAnnouncementsAreToldApartFromAnswers() {
     #expect(NowPlayingHelperLine("listening") == .listening)
     #expect(NowPlayingHelperLine("changed") == .changed)
@@ -443,6 +456,36 @@ private actor PlaybackFeed {
     media.stop()
 }
 
+@Test @MainActor func nativePlayerSwitchDoesNotWaitForTheOutgoingPlayer() async {
+    let chooser = NowPlayingChooser()
+    let players = [playerA, playerB]
+    var reads = 0
+    for player in players {
+        chooser.checkShownAgain = true
+        let result = await chooser.choose(main: session(player), players: players, isBrowser: { _ in false }) { _ in
+            reads += 1
+            return nil
+        }
+        #expect(result.source == player.source)
+        #expect(chooser.shown?.source == player.source)
+    }
+    #expect(reads == 0)
+}
+
+@Test func verificationDistinguishesSkippingFromAStuckHelper() {
+    let a = session(playerA, title: "First")
+    let b = session(playerA, title: "Second")
+    let c = session(playerA, title: "Third")
+    let unavailable = SystemMediaSnapshot(available: false)
+    let changing = SystemMediaSnapshot(available: true, changing: true)
+    #expect(SystemMediaBridge.confirmsStaleHelper(first: a, fresh: b, second: a, confirm: b))
+    #expect(!SystemMediaBridge.confirmsStaleHelper(first: a, fresh: b, second: b, confirm: c))
+    #expect(!SystemMediaBridge.confirmsStaleHelper(first: a, fresh: b, second: a, confirm: c))
+    #expect(!SystemMediaBridge.confirmsStaleHelper(first: a, fresh: a, second: a, confirm: a))
+    #expect(!SystemMediaBridge.confirmsStaleHelper(first: a, fresh: unavailable, second: a, confirm: unavailable))
+    #expect(!SystemMediaBridge.confirmsStaleHelper(first: changing, fresh: b, second: changing, confirm: b))
+}
+
 @Test @MainActor func aShownPlayerGetsOneRetryBeforeItIsDropped() async {
     let chooser = NowPlayingChooser()
     let notBrowser: (String?) -> Bool = { _ in false }
@@ -453,8 +496,13 @@ private actor PlaybackFeed {
         reads += 1; return reads == 1 ? nil : session(player)
     }
     #expect(kept.source == playerA.source); #expect(reads == 2)
-    let dropped = await chooser.choose(main: session(playerB, title: "Other", rate: 0), players: players, isBrowser: notBrowser) { _ in nil }
+    reads = 0
+    let dropped = await chooser.choose(main: session(playerB, title: "Other", rate: 0), players: players, isBrowser: notBrowser) { _ in
+        reads += 1
+        return nil
+    }
     #expect(dropped.source == playerB.source)
+    #expect(reads == 2) // One retry. The search for other players must skip this one.
 }
 
 @Test @MainActor func aReadCalledOffMidwayStillFindsMusicUnderneathNextTime() async {
@@ -484,10 +532,10 @@ private actor PlaybackFeed {
     media.stop()
 }
 
-@Test func helperRequestsTravelAsPlainASCII() throws {
+@Test func helperRequestsKeepUnicodeInsideOneLine() throws {
     let arguments = ["read", "", "", "com.spotify.client\nBlåbærsyltetøj 🎵\nid"]
     let line = try #require(NowPlayingHelper.requestLine(arguments))
-    #expect(line.allSatisfy { $0 < 0x80 })
+    #expect(!line.contains(0x0A))
     #expect(try JSONSerialization.jsonObject(with: line) as? [String] == arguments)
 }
 
@@ -533,6 +581,17 @@ private func coverPNG(side: Int) throws -> Data {
     return try #require(bitmap.representation(using: .png, properties: [:]))
 }
 
+@Test @MainActor func chooserReturnsArtworkWithoutKeepingTheEncodedPayload() async {
+    let chooser = NowPlayingChooser()
+    var track = session(playerA)
+    track.artwork = "encoded cover"
+    let result = await chooser.choose(main: track, players: [playerA], isBrowser: { _ in false }, read: { _ in nil })
+    #expect(result.artwork == track.artwork)
+    #expect(chooser.shown?.title == track.title)
+    #expect(chooser.shown?.artwork == nil)
+    #expect(chooser.shownPlayer(in: [playerA]) == playerA)
+}
+
 @Test @MainActor func bigCoversAreDecodedAtTheSizeTheyreShown() throws {
     let png = try coverPNG(side: 1200)
     let media = MediaService()
@@ -540,6 +599,8 @@ private func coverPNG(side: Int) throws -> Data {
     media.apply(snapshot)
     let cover = try #require(media.artwork?.cgImage(forProposedRect: nil, context: nil, hints: nil))
     #expect(max(cover.width, cover.height) == MediaCover.maxPixels)
+    #expect(cover.width >= 60 * 2)
+    #expect(cover.bytesPerRow * cover.height <= 64 * 1024)
     media.stop()
 }
 
@@ -575,4 +636,433 @@ private func coverPNG(side: Int) throws -> Data {
     }
     #expect(media.artwork != nil)
     media.stop()
+}
+
+@Test @MainActor func playerDiscoveryCannotPublishAfterStopOrAfterANewerResult() async {
+    let media = MediaService()
+    defer { media.stop() }
+    // A second discovery completes while the first one is suspended.
+    media.playersReader = {
+        media.playersReader = { [playerB] }
+        await media.refreshPlayers()
+        return [playerA]
+    }
+    await media.refreshPlayers()
+    #expect(media.players == [playerB])
+    media.playersReader = { [weak media] in
+        media?.stop()
+        return [playerA]
+    }
+    await media.refreshPlayers()
+    #expect(media.players.isEmpty)
+}
+
+@Test @MainActor func missingSystemFeedRespectsAutomationAccessDuringFallback() async {
+    let media = MediaService()
+    defer { media.stop() }
+    media.playersReader = { [] }
+    media.snapshotReader = { nil }
+    var reads = 0
+    media.automationReader = { _ in
+        reads += 1
+        return PlayerSnapshot(source: "com.apple.Music", title: "Native", artist: "Test", playing: true, artwork: nil)
+    }
+    media.refresh()
+    await settled(media)
+    #expect(reads == 0 && media.source == nil)
+    media.playerAccess = true
+    media.refresh()
+    await settled(media)
+    #expect(reads == 1 && media.title == "Native")
+    media.gapAllowance = 0
+    media.automationReader = { [weak media] _ in
+        media?.playerAccess = false
+        return PlayerSnapshot(source: "com.apple.Music", title: "Stale", artist: "Test", playing: true, artwork: nil)
+    }
+    media.refresh()
+    await settled(media)
+    #expect(media.source == nil && media.title != "Stale")
+}
+
+@Test @MainActor func delayedCoverKeepsOnlyTheDisplayedFrameAndTint() async throws {
+    let media = MediaService()
+    defer { media.stop() }
+    var first = session(playerA)
+    first.artwork = try coverPNG(side: 64).base64EncodedString()
+    media.apply(first)
+    let cover = try #require(media.artwork)
+    let tint = media.artworkTint
+    var next = session(playerA, title: "Next")
+    media.apply(next)
+    media.apply(next)
+    #expect(media.displayArtwork === cover)
+    #expect(media.artwork == nil && media.artworkTint == tint)
+    #expect(!media.coversHeld.contains(MediaCoverCache.key(source: playerA.source, title: "Next", identifier: "Next")))
+    next.artwork = try coverPNG(side: 80).base64EncodedString()
+    media.apply(next)
+    let replacement = try #require(media.artwork)
+    #expect(replacement !== cover && !media.coverOnItsWay)
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(media.displayArtwork === replacement)
+}
+
+@Test @MainActor func rapidSkipsExpireAndNeverBridgeDifferentPlayers() async throws {
+    let media = MediaService()
+    defer { media.stop() }
+    var first = session(playerA)
+    first.artwork = try coverPNG(side: 64).base64EncodedString()
+    media.apply(first)
+    media.apply(session(playerA, title: "Next"))
+    media.apply(session(playerA, title: "Third"))
+    #expect(media.displayArtwork != nil && media.artwork == nil)
+    for _ in 0..<80 where media.displayArtwork != nil { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(media.displayArtwork == nil && media.artworkTint == .standard)
+    media.apply(first)
+    media.apply(session(playerA, title: "Next"))
+    media.apply(session(playerB))
+    #expect(media.displayArtwork == nil && !media.coverOnItsWay)
+    media.apply(first)
+    media.apply(session(playerA, title: "Next"))
+    media.stop()
+    #expect(media.displayArtwork == nil)
+}
+
+@Test @MainActor func addingTheTwentyFifthCoverKeepsRecentTracks() {
+    var cache = MediaCoverCache()
+    let cover = NSImage(size: .init(width: 8, height: 8))
+    for index in 1...25 {
+        cache.remember(cover, source: "Music", title: String(index), identifier: "")
+    }
+    #expect(cache.keys.count == 24)
+    #expect(cache.cover(source: "Music", title: "1", identifier: "") == nil)
+    #expect(cache.cover(source: "Music", title: "24", identifier: "") === cover)
+}
+
+@Test @MainActor func firstMusicTrackGetsOneChanceToPublishItsCover() async throws {
+    let music = MediaPlayer(source: "com.apple.Music", name: "Music", processID: 31)
+    var next = session(music)
+    next.artwork = try coverPNG(side: 64).base64EncodedString()
+    let feed = PlaybackFeed(main: next, rates: [:])
+    let media = following(feed)
+    defer { media.stop() }
+    media.coverWait = 0.05
+    media.apply(session(music))
+    #expect(media.coverOnItsWay && media.displayArtwork == nil && !media.offersArtworkAccess)
+    for _ in 0..<200 where media.artwork == nil { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(media.artwork != nil && !media.coverOnItsWay)
+}
+
+@Test @MainActor func aPlayerSwitchMidReadGetsOneRetryWithoutPolling() async throws {
+    actor Feed {
+        var count = 0
+        func read() -> SystemMediaSnapshot {
+            count += 1
+            if count == 1 { return .init(available: true, changing: true) }
+            return session(playerA, title: "Recovered")
+        }
+    }
+    let media = MediaService()
+    defer { media.stop() }
+    let feed = Feed()
+    media.playersReader = { [] }
+    media.snapshotReader = { await feed.read() }
+    media.refresh()
+    for _ in 0..<120 where media.title != "Recovered" { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(media.title == "Recovered")
+    #expect(await feed.count == 2)
+}
+
+/// Opt in only with Spotify open on a track. Read the actual player without changing playback,
+/// writing the cover to disk or printing the user's track details.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["BRIM_TEST_SPOTIFY_ART"] == "1"))
+@MainActor func spotifyArtworkFromTheRunningPlayer() async throws {
+    let source = "com.spotify.client"
+    guard PlayerAutomation.runningPlayers().contains(source) else {
+        Issue.record("Open Spotify on a track before running this check.")
+        return
+    }
+    let snapshot = await PlayerAutomation.snapshot(runningPlayers: [source])
+    guard let snapshot, snapshot.source == source, let data = snapshot.artwork else {
+        Issue.record("The running player did not supply artwork.")
+        return
+    }
+    let image = try #require(MediaCover.thumbnail(data))
+    #expect(max(image.width, image.height) <= MediaCover.maxPixels)
+    let cached = await PlayerAutomation.snapshot(runningPlayers: [source], coverAlreadyHeld: (source, snapshot.title))
+    #expect(cached?.source == source && cached?.artwork == nil)
+}
+
+@Test @MainActor func duplicatePlayerAndSystemAnnouncementsShareOneRead() async throws {
+    let media = MediaService()
+    defer { media.stop() }
+    let reads = ReadCounter()
+    media.playersReader = { [] }
+    media.snapshotReader = { await reads.read(playerA) }
+    media.scheduleFallback()
+    media.scheduleFallback()
+    media.playbackChanged()
+    await settled(media)
+    // Start the no-duplicate window after the first read has actually finished.
+    try await Task.sleep(for: .milliseconds(350))
+    #expect(await reads.count == 1)
+    #expect(media.source == playerA.source)
+    // If macOS stays silent, native notifications still get through.
+    media.scheduleFallback()
+    media.scheduleFallback()
+    for _ in 0..<120 {
+        if await reads.count >= 2 { break }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    await settled(media)
+    #expect(await reads.count == 2)
+    media.scheduleFallback()
+    media.stop()
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(await reads.count == 2)
+    #expect(media.source == nil)
+}
+
+@Test @MainActor func staleCoverHintsCannotCreateARefreshLoop() async throws {
+    actor StaleFeed {
+        var count = 0
+        func read() -> SystemMediaSnapshot {
+            count += 1
+            var snapshot = session(playerA)
+            snapshot.coverHeld = count <= 8
+            return snapshot
+        }
+    }
+    let feed = StaleFeed()
+    let media = MediaService()
+    defer { media.stop() }
+    media.playersReader = { [] }
+    media.snapshotReader = { await feed.read() }
+    media.refresh()
+    await settled(media)
+    #expect(await feed.count == 2)
+    #expect(media.playing && media.artwork == nil)
+    var recovered = session(playerA)
+    recovered.artwork = try coverPNG(side: 64).base64EncodedString()
+    media.apply(recovered)
+    #expect(media.artwork != nil)
+    #expect(media.coversHeld.count == 1)
+    media.stop()
+    #expect(media.coversHeld.isEmpty)
+}
+
+@Test @MainActor func confirmedPauseSkipsTheCommandFollowupRead() async throws {
+    let media = MediaService()
+    defer { media.stop() }
+    let reads = ReadCounter()
+    media.playersReader = { [] }
+    media.snapshotReader = { await reads.read(playerA) }
+    media.playbackTransport = { _, _ in .submitted }
+    media.apply(session(playerA))
+    media.command("playpause")
+    for _ in 0..<100 where media.commandPending { try await Task.sleep(for: .milliseconds(10)) }
+    media.apply(session(playerA, rate: 0))
+    try await Task.sleep(for: .milliseconds(350))
+    #expect(await reads.count == 0)
+    #expect(!media.playing && media.message == nil)
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["BRIM_TEST_MEDIA_HELPER"] == "1"))
+func realHelperSupportsRepeatedStartReadAndStop() async throws {
+    let helper = NowPlayingHelper()
+    defer { helper.stop() }
+    for _ in 0..<2 {
+        helper.keepListening()
+        helper.keepListening()
+        #expect(helper.isRunning)
+        #expect(!helper.dueForVerification())
+        let replies = await withTaskGroup(of: Bool.self, returning: [Bool].self) { group in
+            for _ in 0..<6 {
+                group.addTask {
+                    guard let reply = await helper.read(["read", "", ""]) else { return false }
+                    return (try? JSONDecoder().decode(SystemMediaSnapshot.self, from: Data(reply.utf8))) != nil
+                }
+            }
+            var results: [Bool] = []
+            for await valid in group { results.append(valid) }
+            return results
+        }
+        #expect(replies.count == 6 && replies.allSatisfy { $0 })
+        helper.stop()
+        #expect(!helper.isRunning)
+        #expect(await helper.read(["read", "", ""]) == nil)
+    }
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["BRIM_TEST_MEDIA_HELPER"] == "1"))
+func aBlockedWriterCannotPreventTimeoutOrRestartDuringBackoff() async throws {
+    let gate = DispatchSemaphore(value: 0)
+    let helper = NowPlayingHelper { _, _ in
+        // Model a full pipe without suspending any system or user process.
+        _ = gate.wait(timeout: .now() + 10)
+    }
+    helper.keepListening()
+    defer { gate.signal(); helper.stop() }
+    let reply = await helper.read(["read", "", ""])
+    #expect(reply == nil && !helper.isRunning)
+    #expect(await helper.read(["read", "", ""]) == nil)
+    #expect(!helper.isRunning)
+    gate.signal()
+    for _ in 0..<90 where !helper.isRunning { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(helper.isRunning)
+}
+
+/// Use a synthetic item so cache and timing checks run even on a silent Mac.
+/// The stand-in counts image requests and never reaches a real media session.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["BRIM_TEST_MEDIA_HELPER"] == "1"))
+func helperOnlyRequestsMissingCoversForDisplay() async {
+    let script = SystemMediaBridge.bootstrap + SystemMediaBridge.playerFunctions + #"""
+    function run() {
+        let requests=0;
+        const bytes=$("cover").dataUsingEncoding($.NSUTF8StringEncoding);
+        requestedCover=function(path,result,artworkID) {
+            requests++;
+            return artworkID==='image' ? bytes : null;
+        };
+        const info=$.NSMutableDictionary.alloc.init;
+        const k='kMRMediaRemoteNowPlayingInfo';
+        info.setObjectForKey($('Song'),k+'Title');
+        info.setObjectForKey($('id'),k+'ContentItemIdentifier');
+        info.setObjectForKey($('image'),k+'ArtworkIdentifier');
+        const value={path:{client:$({bundleIdentifier:'app'})},info:info};
+        if (snapshotFrom(value,null).artwork || requests) return 'timing';
+        const cached=snapshotFrom(value,key=>key==='app\nSong\nid');
+        if (!cached.coverHeld || cached.artwork || requests) return 'cache';
+        const fresh=snapshotFrom(value);
+        if (!fresh.artwork || requests!==1) return 'missing';
+        info.setObjectForKey(bytes,k+'ArtworkData');
+        if (snapshotFrom(value).artwork!==fresh.artwork || requests!==1) return 'inline';
+        return 'ok';
+    }
+    """#
+    let (result, success) = await MediaScriptRunner.run(script, javaScript: true)
+    #expect(success && result == "ok")
+}
+
+@Test @MainActor func sessionFillsAnEmptyPlayerListWithoutExtraReads() async {
+    let media = MediaService()
+    defer { media.stop() }
+    media.playersReader = { [] }
+    media.snapshotReader = { session(playerA) }
+    media.playerReader = { _ in
+        Issue.record("The active session is already known.")
+        return nil
+    }
+    media.refresh(); await settled(media)
+    #expect(media.players == [playerA])
+    #expect(media.currentPlayer == playerA)
+    media.startSleepTimer(minutes: 15)
+    #expect(media.sleepTimer.schedule?.player == playerA)
+    await media.refreshPlayers()
+    #expect(media.players == [playerA])
+    media.apply(session(playerB))
+    #expect(media.players == [playerB])
+    #expect(media.sleepTimer.schedule?.player == playerA)
+    media.snapshotReader = { .init(available: true) }
+    media.gapAllowance = 0
+    media.refresh(); await settled(media)
+    #expect(media.players.isEmpty && media.currentPlayer == nil)
+}
+
+@Test @MainActor func pickerRequiresABoundSessionAndDeduplicatesByProcess() {
+    let media = MediaService()
+    defer { media.stop() }
+    var item = session(playerA)
+    item.processID = 0
+    media.apply(item)
+    #expect(media.players.isEmpty)
+    item.processID = playerA.processID
+    item.playerPath = nil
+    media.apply(item)
+    #expect(media.players.isEmpty)
+    media.updatePlayers([playerB, playerA])
+    media.apply(session(playerA))
+    #expect(media.players == [playerB, playerA])
+    media.updatePlayers([playerB])
+    #expect(media.players == [playerA, playerB])
+    media.stop()
+    #expect(media.players.isEmpty)
+}
+
+@Test @MainActor func aPinUsesTheChosenProcessWhenTwoPlayersShareAnApp() async {
+    let other = MediaPlayer(source: playerA.source, name: "Other", processID: 333)
+    let suite = "Brim.Pin.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    let media = MediaService(defaults: defaults)
+    defer { media.stop(); defaults.removePersistentDomain(forName: suite) }
+    media.playersReader = { [other, playerA] }
+    media.playerReader = { session($0, title: $0.name) }
+    media.selectPlayer(playerA); await settled(media)
+    #expect(media.pinnedPlayer == playerA)
+    #expect(media.currentPlayer == playerA)
+    #expect(media.title == playerA.name)
+}
+
+@Test @MainActor func aMissingSavedPinNeverReadsTheGlobalSession() async {
+    let suite = "Brim.Pin.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defaults.set(playerA.source, forKey: "mediaPinnedSource")
+    let media = MediaService(defaults: defaults)
+    defer { media.stop(); defaults.removePersistentDomain(forName: suite) }
+    media.playersReader = { [] }
+    media.snapshotReader = { Issue.record("Unexpected global read"); return session(playerB) }
+    media.playerReader = { _ in Issue.record("Unexpected read of an unresolved PID"); return nil }
+    media.refresh(); await settled(media)
+    #expect(media.source == nil && media.pinnedPlayer?.processID == 0)
+}
+
+@Test @MainActor func onlyEndingPlaybackReleasesCachedArtwork() throws {
+    let media = MediaService()
+    defer { media.stop() }
+    let encoded = try coverPNG(side: 128).base64EncodedString()
+    var first = session(playerA, title: "First")
+    first.artwork = encoded
+    media.apply(first)
+    let original = try #require(media.artwork)
+    media.apply(session(playerA, title: "First", rate: 0))
+    #expect(media.artwork === original)
+    var next = session(playerA, title: "Next")
+    next.artwork = encoded
+    media.apply(next)
+    #expect(media.artwork != nil && media.artwork !== original)
+    #expect(media.coversHeld.count == 2)
+    media.apply(.init(available: true))
+    #expect(media.coversHeld.isEmpty && media.displayArtwork == nil)
+}
+
+@Test func asciiCoverHintsRoundTripWithoutChangingFraming() throws {
+    let arguments = ["read", "", ""] + (1...24).map { "app\nSong \($0)\nidentifier" }
+    let line = try #require(NowPlayingHelper.requestLine(arguments))
+    #expect(!line.contains(10))
+    #expect(try JSONSerialization.jsonObject(with: line) as? [String] == arguments)
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["BRIM_TEST_MEDIA_HELPER"] == "1"))
+func helperFramesUnicodeAndBatchedRequestsAcrossEveryByteBoundary() async {
+    let script = SystemMediaBridge.bootstrap + SystemMediaBridge.requestFraming + #"""
+    function run() {
+        const title='artist\nBlåbær 🎵\nid';
+        const text=JSON.stringify(['read','','',title])+'\n'+JSON.stringify(['seek','song'])+'\n';
+        const bytes=$(text).dataUsingEncoding($.NSUTF8StringEncoding);
+        const size=Number(bytes.length);
+        for (let split=0;split<=size;split++) {
+            const tags=[];
+            const feed=requestReader(function(line) {
+                const request=$.NSJSONSerialization.JSONObjectWithDataOptionsError(line,0,null);
+                tags.push(ObjC.unwrap(request.firstObject));
+                if (tags.length===1 && !request.containsObject(title)) tags.push('bad cover key');
+            });
+            feed(bytes.subdataWithRange($.NSMakeRange(0,split)));
+            feed(bytes.subdataWithRange($.NSMakeRange(split,size-split)));
+            if (tags.join(',')!=='read,seek') return 'bad split '+split;
+        }
+        return 'ok';
+    }
+    """#
+    let (result, success) = await MediaScriptRunner.run(script, javaScript: true)
+    #expect(success && result == "ok")
 }
