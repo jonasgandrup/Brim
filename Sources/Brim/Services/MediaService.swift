@@ -26,7 +26,12 @@ final class MediaService {
     private(set) var refreshing = false { didSet { if !refreshing { readWaitingChange() } } }
     /// Music and Spotify over Apple Events, which makes macOS ask for Automation access. Off until someone agrees.
     var playerAccess = false {
-        didSet { if playerAccess != oldValue, started { artworkKey = ""; refresh() } }
+        didSet {
+            guard playerAccess != oldValue else { return }
+            artworkTask?.cancel()
+            artworkKey = ""
+            if started { playbackChanged() }
+        }
     }
     /// macOS isn't sharing what's playing, so Music and Spotify are the only way left.
     var offersPlayerAccess: Bool { !playerAccess && !systemAvailable && message != nil }
@@ -37,11 +42,18 @@ final class MediaService {
     private(set) var pinnedPlayer: MediaPlayer?
     private(set) var selectionLoading = false
     private var selectionRevision = 0
-    private var discoveryTime: TimeInterval = -.infinity
+    @ObservationIgnored private var discoveryRevision = 0
+    @ObservationIgnored private var discoveryTime: TimeInterval = -.infinity
     private let defaults: UserDefaults?
     @ObservationIgnored private var covers = MediaCoverCache()
     @ObservationIgnored var playerReader: @Sendable (MediaPlayer) async -> SystemMediaSnapshot? = { _ in nil }
     @ObservationIgnored var playersReader: @MainActor () async -> [MediaPlayer] = { await MediaPlayerDiscovery.players() }
+    /// Inject the opt-in fallback independently of the system feed. A failed
+    /// read must never cause a command to be retried through another adapter.
+    @ObservationIgnored var automationReader: @MainActor ((source: String, title: String)?) async -> PlayerSnapshot? = { held in
+        await PlayerAutomation.snapshot(runningPlayers: PlayerAutomation.runningPlayers(), coverAlreadyHeld: held)
+    }
+
     init(defaults: UserDefaults? = nil) {
         self.defaults = defaults ?? AppEnvironment.persistentDefaults
         if let source = self.defaults?.string(forKey: "mediaPinnedSource"), !source.isEmpty {
@@ -62,10 +74,19 @@ final class MediaService {
     var currentPlayer: MediaPlayer? { players.first { $0.source == source && (currentProcessID == 0 || $0.processID == currentProcessID) } }
     private var currentProcessID: Int32 = 0
     func updatePlayers(_ values: [MediaPlayer]) {
+        guard values != players else { return }
         players = values
         if let pinnedPlayer, let live = players.first(where: { $0.source == pinnedPlayer.source }) { self.pinnedPlayer = live }
     }
-    func refreshPlayers() async { updatePlayers(await playersReader()); discoveryTime = ProcessInfo.processInfo.systemUptime }
+    func refreshPlayers() async {
+        discoveryRevision += 1
+        let request = discoveryRevision
+        let selection = selectionRevision
+        let values = await playersReader()
+        guard !Task.isCancelled, request == discoveryRevision, selection == selectionRevision else { return }
+        updatePlayers(values)
+        discoveryTime = ProcessInfo.processInfo.systemUptime
+    }
     func selectPlayer(_ player: MediaPlayer?) {
         guard !commandPending else { return }
         seekTask?.cancel()
@@ -259,10 +280,10 @@ final class MediaService {
             // than handed to them for a moment.
             if self.systemTransport, !switching, self.bridgesGap() { self.refreshing = false; return }
             let known = self.artwork == nil ? nil : self.source.map { (source: $0, title: self.title) }
-            let native = await PlayerAutomation.snapshot(runningPlayers: PlayerAutomation.runningPlayers(), coverAlreadyHeld: known)
+            let native = await self.automationReader(known)
             guard self.stillWanted(currentGeneration, selection) else { return }
             self.refreshing = false
-            guard let native else {
+            guard self.playerAccess, let native else {
                 guard switching || !self.bridgesGap() else { return }
                 self.clearPlayback()
                 self.message = self.systemAvailable ? String(localized: "No media session is available.") : String(localized: "Player access unavailable. Check Automation access in System Settings.")
@@ -352,7 +373,7 @@ final class MediaService {
         let currentGeneration = generation
         artworkTask = Task { [weak self] in
             let result = await PlayerAutomation.snapshot(runningPlayers: PlayerAutomation.runningPlayers().intersection([source]))
-            guard !Task.isCancelled, let self, self.generation == currentGeneration, self.source == source, self.title == expectedTitle,
+            guard !Task.isCancelled, let self, self.playerAccess, self.generation == currentGeneration, self.source == source, self.title == expectedTitle,
                   result?.title == expectedTitle, result?.source == source else { return }
             if let data = result?.artwork, let image = MediaCover.image(data) { self.artwork = image; self.rememberCover(image) }
         }
@@ -396,6 +417,9 @@ final class MediaService {
     }
     func stop() {
         generation += 1; changeWaiting = false
+        discoveryRevision += 1
+        discoveryTime = -.infinity
+        players = []
         sleepTimer.cancel(); selectionLoading = false
         updateTask?.cancel(); updateTask = nil; refreshing = false
         started = false; artworkTask?.cancel(); commandTask?.cancel()

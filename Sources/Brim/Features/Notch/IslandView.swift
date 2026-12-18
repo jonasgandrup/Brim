@@ -6,12 +6,9 @@ struct IslandView: View {
     let status: SystemStatus
     let media: MediaService
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     @Namespace private var artworkSpace
     private var layout: IslandLayout { controller.layout }
-    /// Whether media has a place on the compact island: not while the app playing it is in front.
-    private var mediaOnIsland: Bool { preferences.mediaEnabled && media.source != nil && !media.stepsAside(forFrontApp: controller.frontApp) }
-    private var dualActivities: Bool { mediaOnIsland && controller.hasDualActivities }
-    private var headerTab: IslandTab { controller.expanded ? controller.displayedTab : (dualActivities ? .music : controller.compactLeadingTab) }
     private var radius: CGFloat { controller.presentation == .hidden ? 9 : (controller.expanded ? 34 : layout.compactSize.height / 2) }
     private var surface: UnevenRoundedRectangle {
         UnevenRoundedRectangle(
@@ -23,8 +20,7 @@ struct IslandView: View {
     }
     /// Whether the compact island's leading side is the artwork rather than another activity's symbol.
     private var compactShowsArtwork: Bool {
-        controller.hud == nil && mediaOnIsland
-            && (dualActivities || ![.timer, .transfers, .clipboard, .files].contains(headerTab))
+        controller.hud == nil && controller.compactActivities.primary == .media
     }
     private var expandedShowsArtwork: Bool {
         controller.expanded && controller.feedback == nil && controller.displayedTab == .music && preferences.mediaEnabled && media.source != nil
@@ -32,17 +28,20 @@ struct IslandView: View {
     /// Retracting into the camera stays exact: a bounce there would show the hardware cutout.
     private var surfaceAnimation: Animation {
         switch controller.presentation {
-        case .expanded: IslandStyle.open
+        case .expanded: controller.quickOpen ? .spring(duration: 0.34, bounce: 0.12) : IslandStyle.open
         case .compact: IslandStyle.settle
         case .hidden: .smooth(duration: 0.22)
         }
     }
     var body: some View {
-        let base = layout.surfaceSize(for: controller.presentation, reveal: controller.surfaceReveal, notice: controller.showsNotice, paneHeight: controller.paneHeight)
+        let base = layout.surfaceSize(for: controller.presentation, reveal: controller.surfaceReveal, expansion: controller.expansion)
         let notice = controller.showsNotice
+        let paneWidth = layout.size(for: controller.expansion).width
         let swell = controller.hoverSwell && !reduceMotion
         let size = CGSize(width: base.width + (swell ? 8 : 0), height: base.height + (swell ? 2 : 0))
-        header
+        // Keep the detached circle stationary as the main surface swells under the pointer.
+        let offset = layout.bubbleOffset - (swell ? 4 : 0)
+        CompactIsland(controller: controller, media: media, artworkSpace: artworkSpace)
             .opacity(controller.presentation == .hidden ? 0 : controller.surfaceReveal)
             .frame(width: size.width, height: layout.headerHeight)
             .frame(width: size.width, height: size.height, alignment: .top)
@@ -53,7 +52,8 @@ struct IslandView: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                         if !controller.showsNotice { controller.receivePaneHeight(height) }
                     }
-                    .frame(width: (notice ? layout.noticeSize : layout.expandedSize).width - 44, height: notice ? IslandLayout.noticeContentHeight : 176, alignment: .top)
+                    .frame(width: paneWidth - 2 * IslandLayout.paneInset,
+                           height: notice ? IslandLayout.noticeContentHeight : IslandLayout.paneMaxHeight, alignment: .top)
                     .padding(.top, layout.headerHeight + IslandLayout.paneTopGap)
                     .opacity(controller.expanded ? 1 : 0)
                     .blur(radius: controller.expanded || reduceMotion ? 0 : 6)
@@ -63,22 +63,33 @@ struct IslandView: View {
                     .accessibilityHidden(!controller.expanded)
             }
             .overlay(alignment: .topLeading) { morphingArtwork }
-        .background { IslandGlass(shape: surface) }
+        .background {
+            IslandGlass(shape: surface)
+            if expandedShowsArtwork, media.artwork != nil, contrast != .increased {
+                // Leave the camera housing completely black. The tint is sampled once per cover.
+                RadialGradient(colors: [media.artworkTint.mixed(fromGray: 0.6, by: 1).opacity(0.23), .clear],
+                               center: UnitPoint(x: 0.14, y: 0.39), startRadius: 0, endRadius: 196)
+                    .padding(.top, layout.headerHeight)
+                    .opacity(controller.paneOpacity)
+                    .animation(reduceMotion ? nil : IslandStyle.standard, value: media.artworkTint)
+                    .allowsHitTesting(false)
+            }
+        }
         .clipShape(surface)
-        // The island's own shape takes clicks; set before the timer bubble, which sits outside it and has its own.
+        // The island's own shape takes clicks; set before the activity bubble, which sits outside it and has its own.
         .contentShape(surface)
         .background(alignment: .topTrailing) {
             // Behind the island, so what shows is the droplet pulling away and never anything over the activity.
             ActivitySplit(progress: controller.showsActivityBubble ? 1 : 0, side: layout.compactSize.height, gap: IslandLayout.bubbleGap)
-                .offset(x: layout.compactSize.height + IslandLayout.bubbleGap)
+                .offset(x: offset)
                 .allowsHitTesting(false)
         }
         .overlay(alignment: .topTrailing) {
             let parted = controller.showsActivityBubble
-            activityBubble
+            ActivityBubble(controller: controller)
                 .scaleEffect(parted ? 1 : 0.6)
                 .opacity(parted ? 1 : 0)
-                .offset(x: parted ? layout.compactSize.height + IslandLayout.bubbleGap : 0)
+                .offset(x: parted ? offset : 0)
                 .allowsHitTesting(parted)
                 .accessibilityHidden(!parted)
         }
@@ -86,13 +97,14 @@ struct IslandView: View {
         .foregroundStyle(.white).preferredColorScheme(.dark)
         .opacity(!layout.hasHardwareNotch && controller.presentation == .hidden ? 0 : 1)
         .animation(reduceMotion || controller.surfaceAnimationsSuppressed ? nil : surfaceAnimation, value: controller.presentation)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.28, extraBounce: 0.04), value: controller.showsNotice)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.28, extraBounce: 0.04), value: controller.feedback?.noticeWidth)
         .animation(reduceMotion || !controller.expanded ? nil : IslandStyle.resize, value: controller.paneHeight)
+        .animation(reduceMotion || !controller.expanded ? nil : IslandStyle.resize, value: controller.singleJob)
         .animation(reduceMotion ? nil : IslandStyle.quick, value: controller.hud)
         .animation(reduceMotion ? nil : IslandStyle.quick, value: controller.hoverSwell)
         .animation(reduceMotion ? nil : IslandStyle.part, value: controller.showsActivityBubble)
         .transaction { transaction in
-            if controller.surfaceAnimationsSuppressed { transaction.disablesAnimations = true; transaction.animation = nil }
+            if reduceMotion || controller.surfaceAnimationsSuppressed { transaction.disablesAnimations = true; transaction.animation = nil }
         }
         .onDrop(of: [.fileURL, .url, .plainText, .image], delegate: ShelfDropDelegate(controller: controller, width: size.width))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -102,144 +114,27 @@ struct IslandView: View {
         .accessibilityAction(named: controller.expanded ? "Collapse" : "Expand") { controller.setExpanded(!controller.expanded) }
     }
 
-    // MARK: Compact header
-
-    private var header: some View {
-        HStack(spacing: 0) {
-            Button {
-                if controller.expanded { controller.setExpanded(false) }
-                else if dualActivities { controller.clickCompactActivity(.music) }
-                else { controller.clickCompactActivity(controller.compactLeadingTab) }
-            } label: {
-                leadingActivity.frame(width: 38, height: layout.headerHeight).contentShape(Rectangle())
-            }.buttonStyle(.plain)
-                .accessibilityLabel(controller.expanded ? "Collapse island" : controller.clickOpensApp(dualActivities ? .music : controller.compactLeadingTab) ? "Open \(media.sourceName)" : dualActivities ? "Open Now Playing" : controller.compactLeadingTab == .timer ? "Open Clock" : "Open island")
-            Spacer(minLength: 0)
-            if layout.hasHardwareNotch {
-                // Keep all controls outside the actual, physically occluded camera region.
-                Color.clear.frame(width: layout.cutoutWidth).contentShape(Rectangle())
-                    .onTapGesture { toggle() }
-            } else {
-                // Like the iPhone, the island never names itself: the middle is empty unless a level is changing.
-                Text(controller.hud?.label ?? "")
-                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                    .contentTransition(.opacity).frame(maxWidth: .infinity).contentShape(Rectangle())
-                    .onTapGesture { toggle() }
-            }
-            Spacer(minLength: 0)
-            if controller.expanded {
-                // No close button: moving away, clicking outside or Escape closes it, as on iPhone.
-                Color.clear.frame(width: 38, height: layout.headerHeight)
-            } else {
-                Button { controller.clickCompactActivity(dualActivities ? .music : controller.compactTrailingTab) } label: {
-                    trailingActivity.frame(width: 38, height: layout.headerHeight).contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                    .accessibilityLabel(controller.clickOpensApp(dualActivities ? .music : controller.compactTrailingTab) ? "Open \(media.sourceName)" : dualActivities ? "Open Now Playing" : controller.compactTrailingTab == .timer ? "Open timer controls" : "Expand island")
-            }
-        }.padding(.horizontal, 8)
-        .background(alignment: .top) {
-            if layout.hasHardwareNotch {
-                UnevenRoundedRectangle(bottomLeadingRadius: 9, bottomTrailingRadius: 9)
-                    .fill(.black).frame(width: layout.cutoutWidth, height: layout.menuBarHeight)
-            }
-        }
-    }
-    @ViewBuilder private var leadingActivity: some View {
-        if controller.expanded {
-            // The tab bar already says where you are; the corner stays empty rather than repeating it or naming the app.
-            Color.clear
-        } else if let hud = controller.hud, let battery = hud.battery {
-            BatteryGlyph(level: battery, charging: hud.charging, height: 11, tint: hud.tint).accessibilityLabel(hud.label)
-        } else if let hud = controller.hud {
-            Image(systemName: hud.symbol).font(.system(size: 14, weight: .semibold)).foregroundStyle(hud.tint)
-                .contentTransition(.symbolEffect(.replace)).accessibilityLabel(hud.label)
-        } else if headerTab == .timer && !dualActivities {
-            Image(systemName: controller.countdown.focus != nil ? "brain.head.profile" : "timer")
-                .font(.system(size: 14, weight: .semibold)).foregroundStyle(controller.countdown.focus?.phase == .focus ? Color.red : .orange)
-        } else if headerTab == .transfers && !dualActivities {
-            Image(systemName: controller.transfers.hasRunning ? "arrow.down.circle.fill" : controller.activities.running.last?.symbol ?? "bolt.fill")
-                .font(.system(size: 14, weight: .semibold)).foregroundStyle(.blue).contentTransition(.symbolEffect(.replace))
-        } else if headerTab == .clipboard && !dualActivities {
-            Image(systemName: "pin.fill").font(.system(size: 13)).foregroundStyle(.yellow)
-        } else if headerTab == .files && !dualActivities {
-            Image(systemName: "tray.full.fill").font(.system(size: 14)).foregroundStyle(.primary)
-        } else if mediaOnIsland {
-            // The artwork itself is drawn once, above both places it can be, so it can travel between them.
-            Color.clear.frame(width: 22, height: 22).matchedGeometryEffect(id: ArtworkSlot.compact, in: artworkSpace)
-        } else if controller.feedback != nil {
-            Image(systemName: controller.feedbackSymbol).font(.system(size: 14, weight: .medium)).foregroundStyle(controller.feedbackTint)
-        } else {
-            // Only seen for a moment while the island closes: nothing, rather than the app's logo.
-            Color.clear
-        }
-    }
-    @ViewBuilder private var trailingActivity: some View {
-        if let hud = controller.hud {
-            if let battery = hud.battery {
-                Text("\(battery)%").font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(hud.tint).minimumScaleFactor(0.7)
-            }
-            else { Circle().fill(hud.tint).frame(width: 7, height: 7) }
-        } else if dualActivities {
-            PlaybackActivity(playing: media.playing, tint: media.artworkTint)
-        } else if controller.countdown.active {
-            CompactCountdown(timer: controller.countdown)
-        } else if controller.clock.active {
-            CompactStopwatch(clock: controller.clock)
-        } else if controller.transfers.hasRunning {
-            TransferRing(fraction: TransferScan.combinedFraction(controller.transfers.running))
-        } else if !controller.activities.running.isEmpty {
-            TransferRing(fraction: controller.activities.combinedProgress)
-        } else if controller.clipboardHasPins && headerTab == .clipboard {
-            CountBadge(count: controller.clipboard.pins.count)
-        } else if controller.shelfHasFiles && headerTab == .files {
-            CountBadge(count: controller.shelf.files.count)
-        } else if controller.fileDragActive {
-            Image(systemName: "plus.circle.fill").font(.system(size: 15)).foregroundStyle(.white, .white.opacity(0.2))
-        } else if mediaOnIsland {
-            if media.sleepTimer.schedule != nil && !media.playing {
-                Image(systemName: "moon.zzz.fill").font(.system(size: 12)).foregroundStyle(.orange)
-            } else { PlaybackActivity(playing: media.playing, tint: media.artworkTint) }
-        } else if controller.feedback != nil {
-            Image(systemName: controller.feedbackSymbol).font(.system(size: 13)).foregroundStyle(controller.feedbackTint.opacity(0.8))
-        }
-    }
-    private func toggle() {
-        // The release of a Force Click that just opened the island isn't a second click.
-        guard !controller.recentlyForceClicked else { return }
-        if controller.expanded { controller.setExpanded(false) } else { controller.clickCompactActivity(controller.compactLeadingTab) }
-    }
     @ViewBuilder private var morphingArtwork: some View {
         let expandedArt = expandedShowsArtwork
         if expandedArt || (!controller.expanded && compactShowsArtwork && controller.presentation != .hidden) {
             ArtworkTile(image: media.artwork, appIcon: media.coverOnItsWay ? nil : media.sourceIcon, radius: expandedArt ? 12 : 6)
                 .matchedGeometryEffect(id: expandedArt ? ArtworkSlot.expanded : ArtworkSlot.compact, in: artworkSpace, isSource: false)
-                .shadow(color: .black.opacity(expandedArt ? 0.45 : 0), radius: 8, y: 3)
+                .shadow(color: .black.opacity(expandedArt ? 0.45 : 0), radius: expandedArt ? 8 : 0, y: expandedArt ? 3 : 0)
+                .animation(reduceMotion ? nil : IslandStyle.artwork, value: expandedArt)
                 .opacity(expandedArt ? controller.paneOpacity : controller.surfaceReveal)
                 .allowsHitTesting(false)
         }
     }
-    /// The second activity's own small island: the timer's progress around its symbol.
-    private var activityBubble: some View {
-        let side = layout.compactSize.height
-        let focus = controller.countdown.focus?.phase == .focus
-        let tint: Color = focus ? .red : .orange
-        return Button { controller.openCompactActivity(.timer) } label: {
-            CountdownRing(timer: controller.countdown, tint: tint, symbol: focus ? "brain.head.profile" : "timer", animated: controller.showsActivityBubble)
-                .padding(7)
-                .frame(width: side, height: side)
-                .background(.black, in: Circle())
-                .contentShape(Circle())
-        }.buttonStyle(IslandPressStyle()).help("Open timer")
-    }
+
     // MARK: Expanded
 
     private var expandedPane: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: IslandLayout.tabGap) {
             if controller.feedback == nil && controller.visibleTabs.count > 1 {
                 IslandTabBar(selection: $controller.selectedTab,
                              tabs: IslandTabBar.items(for: controller.visibleTabs, downloads: preferences.liveTransfers || controller.transfers.hasRunning))
             }
-            if controller.feedback != nil { feedbackContent }
+            if let feedback = controller.feedback { feedbackContent(feedback) }
             else if controller.dropTargeted && controller.dropIsFiles && controller.airDropAvailable {
                 DropZonesView(zone: controller.dropZone).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if controller.paneMounted {
@@ -257,46 +152,42 @@ struct IslandView: View {
         case .timer: IslandClockView(clock: controller.clock, timer: controller.countdown, calendar: controller.calendar)
         case .transfers:
             TransfersPaneView(transfers: controller.transfers, activities: controller.activities, enabled: preferences.liveTransfers, enable: { controller.connectTransfers() },
-                              addToShelf: controller.shows(.files) ? { (url: URL) in controller.shelf.add([url]); controller.selectedTab = .files } : nil)
+                              addToShelf: controller.shows(.files) ? { (url: URL) in controller.shelf.add([url]); controller.selectedTab = .files } : nil,
+                              showsTabs: controller.visibleTabs.count > 1)
         case .music:
             if media.source == nil || !preferences.mediaEnabled {
                 // Nothing playing: a calm glance at the time, the next event and the battery instead of an empty player.
                 IslandOverview(status: status, calendar: controller.calendar, media: media, mediaEnabled: preferences.mediaEnabled,
                                connectMedia: { controller.connectMedia() }, allowPlayers: { controller.allowPlayerAccess() })
             } else {
-                VStack(spacing: 6) {
-                    IslandPaneHeader {
-                        MediaPlayerControls(media: media)
-                        Button { controller.openSettings() } label: { Image(systemName: "gearshape").frame(width: 20, height: 20) }
-                            .help("Island settings").accessibilityLabel("Open island settings")
-                    }
-                    nowPlaying
-                }
+                NowPlayingPane(media: media, artworkSpace: artworkSpace,
+                               allowPlayerAccess: controller.allowPlayerAccess, openSettings: controller.openSettings)
             }
         }
     }
-    @ViewBuilder private var feedbackContent: some View {
-        if let device = controller.feedbackDevice {
+    @ViewBuilder private func feedbackContent(_ feedback: IslandFeedback) -> some View {
+        switch feedback.content {
+        case .accessory(let device):
             AccessoryFeedbackView(device: device)
-        } else if let feedback = controller.feedback, let image = controller.feedbackImage {
+        case .screenshot(let image, let url):
             VStack(spacing: 8) {
                 Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 104)
                     .clipShape(RoundedRectangle(cornerRadius: IslandStyle.smallRadius, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: IslandStyle.smallRadius, style: .continuous).strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
                     .shadow(color: .black.opacity(0.5), radius: 10, y: 4)
-                    .onDrag { controller.feedbackURL.flatMap { NSItemProvider(contentsOf: $0) } ?? NSItemProvider() }
+                    .onDrag { NSItemProvider(contentsOf: url) ?? NSItemProvider() }
                     .help("Drag the screenshot anywhere")
-                Text(feedback).font(.system(size: 12, weight: .medium)).foregroundStyle(.primary)
+                Text(verbatim: feedback.text).font(.system(size: 12, weight: .medium)).foregroundStyle(.primary)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if let feedback = controller.feedback {
+        case .notice(let action):
             HStack(spacing: 12) {
-                Image(systemName: controller.feedbackSymbol).font(.system(size: 17, weight: .semibold)).symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(controller.feedbackTint)
-                    .frame(width: 36, height: 36).background(controller.feedbackTint.opacity(0.16), in: Circle())
-                    .symbolEffect(.bounce, value: feedback)
-                Text(feedback).font(.system(size: 13, weight: .semibold)).lineLimit(2)
+                Image(systemName: feedback.symbol).font(.system(size: 17, weight: .semibold)).symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(feedback.tint)
+                    .frame(width: 36, height: 36).background(feedback.tint.opacity(0.16), in: Circle())
+                    .symbolEffect(.bounce, value: feedback.text)
+                Text(verbatim: feedback.text).font(.system(size: 13, weight: .semibold)).lineLimit(2)
                 Spacer(minLength: 0)
-                if let action = controller.feedbackAction {
+                if let action {
                     Button {
                         NSWorkspace.shared.open(action.url); controller.dismissFeedback()
                     } label: {
@@ -307,68 +198,6 @@ struct IslandView: View {
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-    }
-    @ViewBuilder private var nowPlaying: some View {
-        if media.source != nil {
-            VStack(spacing: 6) {
-                HStack(spacing: 12) {
-                    Color.clear.frame(width: 52, height: 52).matchedGeometryEffect(id: ArtworkSlot.expanded, in: artworkSpace)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(media.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                            .contentTransition(.opacity)
-                        // The player menu above already names the app, so it isn't named again here.
-                        if !media.artist.isEmpty {
-                            Text(media.artist).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
-                                .contentTransition(.opacity)
-                        }
-                        if media.offersArtworkAccess {
-                            Button("Show Artwork") { controller.allowPlayerAccess() }.buttonStyle(.plain).foregroundStyle(.secondary)
-                                .font(.system(size: 10)).fixedSize().help("macOS asks once for access to Music and Spotify.")
-                        }
-                    }.animation(reduceMotion ? nil : IslandStyle.quick, value: media.title)
-                    Spacer(minLength: 0)
-                }
-                // Tapping what's playing goes to it, as in the iPhone's expanded island.
-                .contentShape(Rectangle())
-                .onTapGesture { media.openPlayer() }
-                .accessibilityAction(named: "Open \(media.sourceName)") { media.openPlayer() }
-                if let message = media.message {
-                    Text(message).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
-                        .frame(height: 17).help(message)
-                } else { MediaProgress(media: media) }
-                HStack(spacing: 28) {
-                    playbackButton("backward.fill", label: "Previous track in \(media.sourceName)", help: "Previous track in \(media.sourceName) only", command: "previous track")
-                    playControl
-                    playbackButton("forward.fill", label: "Next track in \(media.sourceName)", help: "Next track in \(media.sourceName) only", command: "next track")
-                }.frame(maxWidth: .infinity)
-                .overlay(alignment: .trailing) {
-                    AirPlayButton().frame(width: 26, height: 26).help("Choose where audio plays")
-                }
-            }
-            .help(media.message ?? String(localized: "Now Playing from \(media.sourceName)"))
-        }
-    }
-    @ViewBuilder private var playControl: some View {
-        if #available(macOS 26.0, *) {
-            playButton.buttonStyle(.glass).buttonBorderShape(.circle)
-        } else { playButton.buttonStyle(.plain) }
-    }
-    private var playButton: some View {
-        Button { media.command("playpause") } label: {
-            Image(systemName: media.playing ? "pause.fill" : "play.fill")
-                .contentTransition(.symbolEffect(.replace))
-                .animation(reduceMotion ? nil : IslandStyle.standard, value: media.playing)
-                .font(.system(size: 19, weight: .semibold)).foregroundStyle(.white).frame(width: 38, height: 32)
-        }.disabled(media.source == nil || media.commandPending || media.selectionLoading)
-            .foregroundStyle(.white.opacity(media.source == nil ? 0.22 : 1))
-            .accessibilityLabel(media.playing ? "Pause \(media.sourceName)" : "Play \(media.sourceName)")
-            .help(media.playing ? "Pause \(media.sourceName) only" : "Play \(media.sourceName) only")
-    }
-    private func playbackButton(_ symbol: String, label: LocalizedStringKey, help: LocalizedStringKey, command: String) -> some View {
-        Button { media.command(command) } label: {
-            Image(systemName: symbol).font(.system(size: 16, weight: .semibold)).frame(width: 34, height: 30).contentShape(Rectangle())
-        }.buttonStyle(IslandPressStyle()).disabled(media.source == nil || media.commandPending || media.selectionLoading)
-            .foregroundStyle(.white.opacity(media.source == nil ? 0.22 : 0.85)).accessibilityLabel(label).help(help)
     }
 }
 
@@ -400,11 +229,15 @@ struct IslandTabBar: View {
                 Button {
                     withAnimation(reduceMotion ? nil : IslandStyle.quick) { selection = item.tab }
                 } label: {
-                    Image(systemName: item.symbol).font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(contrast == .increased ? .secondary : .tertiary))
-                        .frame(maxWidth: .infinity, minHeight: 20)
+                    Image(systemName: item.symbol).font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(selected ? 1 : (contrast == .increased ? 1 : 0.72)))
+                        .frame(maxWidth: .infinity, minHeight: IslandLayout.tabHeight - 4)
                         .background {
-                            if selected { Capsule().fill(.white.opacity(contrast == .increased ? 0.28 : 0.14)).matchedGeometryEffect(id: "tab", in: highlight) }
+                            if selected {
+                                Capsule().fill(.white.opacity(contrast == .increased ? 0.28 : 0.17))
+                                    .overlay { if contrast == .increased { Capsule().strokeBorder(.white) } }
+                                    .matchedGeometryEffect(id: "tab", in: highlight)
+                            }
                         }
                         .contentShape(Capsule())
                 }.buttonStyle(.plain)
@@ -445,27 +278,19 @@ extension IslandEmptyState where Actions == EmptyView {
 
 /// Scales slightly while pressed, the way Dynamic Island controls respond to touch.
 struct IslandPressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.88 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.88 : 1)
             .opacity(configuration.isPressed ? 0.7 : 1)
-            .animation(IslandStyle.quick, value: configuration.isPressed)
-    }
-}
-
-private struct CountBadge: View {
-    let count: Int
-    var body: some View {
-        Text("\(count)").font(.system(size: 10, weight: .bold)).monospacedDigit()
-            .padding(.horizontal, 5).frame(minWidth: 17, minHeight: 17)
-            .background(IslandStyle.raisedFill, in: Capsule())
+            .animation(reduceMotion ? nil : IslandStyle.quick, value: configuration.isPressed)
     }
 }
 
 /// Keeps one indicator alive across pause/play so bars settle and grow instead of being replaced. The motion is
 /// handed to Core Animation, which plays it on its own, as the iPhone's island does: Brim describes each bar's wave
 /// once and isn't woken for every frame.
-private struct PlaybackActivity: View {
+struct PlaybackActivity: View {
     var playing: Bool
     var tint: ArtworkTint.RGB
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -634,38 +459,6 @@ private struct ActivitySplit: View, Animatable {
 }
 #endif
 
-private struct MediaProgress: View {
-    @Bindable var media: MediaService
-    var body: some View {
-        Group {
-            if let timeline = media.timeline, timeline.usable {
-                TimelineView(.periodic(from: .now, by: 0.5)) { context in
-                    let elapsed = media.scrubPosition ?? timeline.elapsed(at: context.date)
-                    VStack(spacing: 1) {
-                        Slider(value: Binding(get: { media.scrubPosition ?? timeline.elapsed(at: context.date) },
-                                              set: { media.previewSeek($0) }), in: 0...timeline.duration,
-                               onEditingChanged: { editing in
-                            if editing { media.beginScrub() } else { media.commitSeek() }
-                        })
-                        .controlSize(.mini).tint(.white.opacity(0.8))
-                        .disabled(!media.canSeek).frame(height: 12)
-                        .accessibilityLabel("Playback position")
-                        .accessibilityValue("\(MediaTimeline.label(elapsed)) of \(MediaTimeline.label(timeline.duration))")
-                        .help(media.canSeek ? "Click or drag to seek" : "This player doesn’t support seeking")
-                        HStack {
-                            Text(MediaTimeline.label(elapsed))
-                            Spacer()
-                            Text("−" + MediaTimeline.label(timeline.duration - elapsed))
-                        }.font(.system(size: 10, weight: .medium)).monospacedDigit().foregroundStyle(.secondary)
-                    }
-                }
-            } else {
-                Color.clear.accessibilityHidden(true)
-            }
-        }.frame(height: 22)
-    }
-}
-
 /// While files are dragged over the island: drop on the left to keep them on the shelf, on the right to AirDrop them.
 struct DropZonesView: View {
     let zone: DropZone
@@ -688,54 +481,5 @@ struct DropZonesView: View {
             .strokeBorder(active ? tint.opacity(0.7) : .white.opacity(0.1), style: StrokeStyle(lineWidth: 1.5, dash: active ? [] : [4, 3])))
         .scaleEffect(active ? 1 : 0.97)
         .accessibilityElement(children: .combine).accessibilityAddTraits(active ? .isSelected : [])
-    }
-}
-
-// The parts that change every second are views of their own: a tick then redraws just them, not the whole island.
-
-private struct CompactCountdown: View {
-    let timer: IslandTimer
-    var body: some View {
-        CountdownText(timer: timer)
-            .font(.system(size: 10, weight: .semibold)).monospacedDigit()
-            .foregroundStyle(timer.focus?.phase == .focus ? Color.red : .orange).minimumScaleFactor(0.6)
-    }
-}
-
-/// Counts up on its own from when the stopwatch started, like the countdown; paused, it's plain text.
-private struct CompactStopwatch: View {
-    let clock: ClockTools
-    var body: some View {
-        Group {
-            if let start = clock.stopwatchStart, !clock.ringing {
-                Text(timerInterval: start...Date.distantFuture, countsDown: false)
-            } else {
-                Text(clock.label)
-            }
-        }
-        .font(.system(size: 10, weight: .semibold)).monospacedDigit()
-        .foregroundStyle(.orange).minimumScaleFactor(0.6)
-    }
-}
-
-/// The timer's progress around its symbol, in the second activity's small island. It's always there, faded out until
-/// a second activity parts from the island, so it only animates while it shows.
-private struct CountdownRing: View {
-    let timer: IslandTimer
-    let tint: Color
-    let symbol: String
-    var animated = true
-    var body: some View {
-        ZStack {
-            Circle().stroke(tint.opacity(0.25), lineWidth: 2.5)
-            CountdownProgress(timer: timer, live: animated) { progress in
-                Circle().trim(from: 0, to: 1 - progress)
-                    .stroke(tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round)).rotationEffect(.degrees(-90))
-            }
-            Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(tint)
-        }
-        .accessibilityElement(children: .ignore).accessibilityLabel("Timer")
-        // Counted by the system as it's read, rather than the time left when the bubble appeared.
-        .accessibilityValue(timer.state.end.map { end in Text(timerInterval: Date()...max(Date(), end), countsDown: true) } ?? Text(verbatim: timer.label))
     }
 }

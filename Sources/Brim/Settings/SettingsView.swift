@@ -211,7 +211,7 @@ struct SettingsView: View {
             }.disabled(!preferences.notchEnabled)
             Toggle(isOn: binding(\.islandGestures)) {
                 SettingsLabel(title: "Force Click", detail: "Press firmly on the island to open it, like a long press on iPhone.",
-                              info: "Swiping an activity away works whether this is on or not.")
+                              info: "Swipe sideways to hide a compact activity, dismiss a notice or switch sections over the tab bar. Swipes work even with Force Click off.")
             }.disabled(!preferences.notchEnabled)
             Toggle(isOn: binding(\.haptics)) {
                 SettingsLabel(title: "Haptic Feedback", detail: "A soft tap at moments worth feeling.",

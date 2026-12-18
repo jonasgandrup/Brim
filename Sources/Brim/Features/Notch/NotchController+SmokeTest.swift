@@ -174,7 +174,7 @@ extension NotchController {
             smoke.activityChecks["dualActivityPreviewRendered"] = await capturePanel(named: "dual-activities-compact.png", in: directory)
             mediaVisible = false
             try? await Task.sleep(for: .milliseconds(300))
-            smoke.activityChecks["pausedMediaLeavesTimerInIsland"] = presentation == .compact && !hasDualActivities && !showsActivityBubble && compactLeadingTab == .timer
+            smoke.activityChecks["pausedMediaLeavesTimerInIsland"] = presentation == .compact && !showsActivityBubble && compactTab == .timer
             _ = await capturePanel(named: "timer-over-paused-media.png", in: directory)
             mediaVisible = true
             openCompactActivity(.music)
@@ -304,7 +304,7 @@ extension NotchController {
         smoke.idleHoverOpensIsland = await verifyIdleHover()
         for preview in 0..<21 {
             let isExpanded = preview != 0 && preview != 9 && (preview < 10 || preview >= 12) && preview != 16 && preview != 19
-            feedback = nil
+            clearFeedback()
             selectedTab = preview >= 8 ? .timer : (preview >= 4 ? .clipboard : (preview >= 2 ? .files : .music))
             if preview == 3 { shelf.add(Self.sampleFiles()) }
             if preview == 5 {
@@ -326,7 +326,7 @@ extension NotchController {
                 // Sample levels for the rendering check only; the real card shows what System Information reports.
                 clock.mode = .timer
                 showFeedback("AirPods Pro", symbol: "airpods.pro", tint: .white,
-                             device: BluetoothDevice(id: "smoke", name: "AirPods Pro", kind: "Headphones", left: 80, right: 76, batteryCase: 45), seconds: 10)
+                             content: .accessory(BluetoothDevice(id: "smoke", name: "AirPods Pro", kind: "Headphones", left: 80, right: 76, batteryCase: 45)), seconds: 10)
             }
             if preview == 16 { dismissFeedback(); shelf.clear(); activities.update(id: "smoke", title: "Exporting video", symbol: "film", progress: 0.4) }
             if preview == 17 { selectedTab = .transfers }

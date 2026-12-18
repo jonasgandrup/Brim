@@ -77,12 +77,14 @@ struct IslandOverview: View {
                     if !mediaEnabled {
                         Button("Turn On", action: connectMedia).buttonStyle(.plain).font(.system(size: 11, weight: .semibold))
                             .padding(.horizontal, 9).padding(.vertical, 2).background(IslandStyle.raisedFill, in: Capsule())
+                    } else if media.sleepTimer.schedule != nil {
+                        SleepTimerMenu(media: media)
                     } else if media.offersPlayerAccess {
                         Button("Use Music & Spotify", action: allowPlayers).buttonStyle(.plain).font(.system(size: 11, weight: .semibold))
                             .padding(.horizontal, 9).padding(.vertical, 2).background(IslandStyle.raisedFill, in: Capsule()).fixedSize()
                     } else if media.pinnedPlayer != nil {
                         // A pinned player that stopped publishing can be unpinned right here.
-                        MediaPlayerControls(media: media)
+                        PlayerMenu(media: media)
                     }
                 }.font(.system(size: 11)).foregroundStyle(.secondary)
             }
