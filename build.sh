@@ -47,22 +47,3 @@ mkdir -p dist
 rm -rf "$app"
 /usr/bin/ditto "$bundle" "$app"
 echo "Built $app"
-
-# One-time measurement on an ephemeral GitHub-hosted Mac. Start and stop only this build.
-if [[ "${GITHUB_ACTIONS:-}" == "true" && "$configuration" == "release" ]]; then
-  python3 - "$app/Contents/MacOS/Brim" <<'PY'
-import subprocess, sys, time
-brim = subprocess.Popen([sys.argv[1], "-hasLaunched", "YES", "-showOnExternal", "YES"],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-try:
-    time.sleep(6)
-    if brim.poll() is None:
-        subprocess.run(["python3", "scripts/profile-brim.py", "--pid", str(brim.pid), "--seconds", "24"], check=True)
-    else:
-        raise SystemExit("Brim exited before sampling")
-finally:
-    if brim.poll() is None:
-        brim.terminate()
-        brim.wait(timeout=10)
-PY
-fi
