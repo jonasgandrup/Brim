@@ -8,7 +8,7 @@ final class NotchController {
     /// Every path that collapses the island ends a keyboard session, so no key stays captured.
     var expanded = false {
         didSet {
-            if !expanded { keys.stop() }
+            if !expanded { keys.stop(); clearFeedback() }
             guard expanded != oldValue else { return }
             paneUnmountTask?.cancel()
             if expanded { if !paneMounted { paneMounted = true; paneMountedAt = ProcessInfo.processInfo.systemUptime } } else {
@@ -73,17 +73,9 @@ final class NotchController {
 
     // MARK: Feedback
 
-    var feedback: String?
-    var feedbackSymbol = "checkmark.circle"
-    var feedbackTint: Color = .green
-    /// Optional rich content for the current feedback: a screenshot preview.
-    var feedbackImage: NSImage?
-    var feedbackURL: URL?
-    /// An accessory that just connected, shown as a card with a battery ring per part, like AirPods on iPhone.
-    var feedbackDevice: BluetoothDevice?
-    /// A single button under the message, such as "Join" for a meeting that's about to start.
-    var feedbackAction: (title: String, url: URL)?
-    var feedbackTask: Task<Void, Never>?
+    var feedback: IslandFeedback?
+    @ObservationIgnored var feedbackTask: Task<Void, Never>?
+    @ObservationIgnored var screenshotTask: Task<Void, Never>?
     var hud: IslandHUD?
     var hudTask: Task<Void, Never>?
 
@@ -151,11 +143,14 @@ final class NotchController {
     /// Drop zones fill whatever room there is, so they're the one thing with no height of their own.
     var paneFitsContent: Bool { !(dropTargeted && dropIsFiles && airDropAvailable) }
     func receivePaneHeight(_ height: CGFloat) {
+        // Unmounting the content after a collapse mustn't teach the next opening a height of zero.
+        guard expanded, height.isFinite, height > 0 else { return }
         guard paneHeight.map({ abs($0 - height) > 0.5 }) ?? true else { return }
         paneHeight = height
         // Content that has just been laid out for opening is taking its size, not changing it under the pointer.
         let now = ProcessInfo.processInfo.systemUptime
-        if expanded, now - paneMountedAt > 0.15 { paneResizedAt = now }
+        if now - paneMountedAt > 0.15 { paneResizedAt = now }
+        updateInteraction(scheduleHover: false)
     }
     /// True while the pointer is reaching for a menu or status icon under the compact island.
     private(set) var wingsAside = false
@@ -288,13 +283,16 @@ final class NotchController {
     }
     #endif
     var presentation: IslandPresentation {
-        if transitioning || presentationMode { return .hidden }
+        if suspended || transitioning || presentationMode { return .hidden }
         if wingsAside && !expanded { return .hidden }
         return .resolve(expanded: expanded, activities: compactActivities,
                         hasFeedback: hud != nil || feedback != nil, dismissed: dismissal.active)
     }
     /// Feedback that's only words: pictures and accessory cards still get the full island.
-    var showsNotice: Bool { expanded && feedback != nil && feedbackImage == nil && feedbackDevice == nil }
+    var showsNotice: Bool {
+        guard expanded, case .notice = feedback?.content else { return false }
+        return true
+    }
     var surfaceFrame: CGRect? {
         guard presentation != .hidden, let displayFrame else { return nil }
         return layout.frame(on: displayFrame, expanded: expanded, notice: showsNotice, paneHeight: paneHeight)
@@ -329,7 +327,12 @@ final class NotchController {
         if preferences.calendarPreview { calendar.start() } else { calendar.stop() }
         shelf.actions.transfers = transfers
         if preferences.liveTransfers { transfers.start() } else { transfers.stop() }
-        if preferences.screenshotShelf && shows(.files) { screenshots.start() } else { screenshots.stop() }
+        if preferences.screenshotShelf && shows(.files) {
+            screenshots.start()
+        } else {
+            screenshots.stop()
+            cancelScreenshot()
+        }
         if preferences.bluetoothBatteries { bluetooth.start() } else { bluetooth.stop() }
         if preferences.systemChanges { moments.start { [weak self] moment in self?.receive(moment) } } else { moments.stop() }
         configureShelfPersistence(preferences.keepShelf)
@@ -359,7 +362,7 @@ final class NotchController {
         screenshots.onScreenshot = { [weak self] url in self?.receiveScreenshot(url) }
         calendar.onSoon = { [weak self] event in
             let action = event.meetingURL.map { (title: String(localized: "Join"), url: $0) }
-            self?.showFeedback(String(localized: "\(event.title) · \(event.relative(at: Date()))"), symbol: "calendar", tint: .red, action: action, seconds: action == nil ? 5 : 8)
+            self?.showFeedback(String(localized: "\(event.title) · \(event.relative(at: Date()))"), symbol: "calendar", tint: .red, content: .notice(action), seconds: action == nil ? 5 : 8)
         }
         transfers.onFinished = { [weak self] activity in self?.transferFinished(activity) }
         bluetooth.onConnected = { [weak self] device in self?.deviceConnected(device) }
@@ -417,7 +420,11 @@ final class NotchController {
                 let locked = note.name.rawValue.hasSuffix("IsLocked")
                 Task { @MainActor in
                     self?.suspended = locked
-                    if locked { self?.setExpanded(false) }
+                    if locked {
+                        self?.clearFeedback()
+                        self?.hudTask?.cancel(); self?.hud = nil
+                        self?.setExpanded(false)
+                    }
                     // Locked, this also lets go of the pointer sensor and the trackpad.
                     self?.updateInteraction(scheduleHover: false)
                     if !locked { self?.openPendingTool() }
@@ -534,7 +541,7 @@ final class NotchController {
     }
     /// With nothing showing, the bare camera housing can still be hovered or clicked to open the island.
     private var idleHoverAllowed: Bool {
-        !tuckedAway && !presentationMode && (preferences?.openWhenIdle != false || mediaHiddenForItsApp || dismissal.active)
+        !suspended && !transitioning && !presentationMode && (preferences?.openWhenIdle != false || mediaHiddenForItsApp || dismissal.active)
     }
     func containsPointer(_ point: CGPoint) -> Bool {
         if presentation == .hidden {
@@ -638,9 +645,9 @@ final class NotchController {
         mediaExitTask?.cancel(); mediaVisible = false; lastMediaInput = nil
         wingsAside = false; coveredByWings = nil; dismissal.reset()
         dragPollTimer?.invalidate(); dragPollTimer = nil; fileDragActive = false; dropTargeted = false
-        collapseTask?.cancel(); hoverTask?.cancel(); feedbackTask?.cancel(); hudTask?.cancel(); hud = nil
+        collapseTask?.cancel(); hoverTask?.cancel(); hudTask?.cancel(); hud = nil
         panel?.orderOut(nil); panel = nil; displayFrame = nil
-        expanded = false; pointerInside = false; suspended = false; clearFeedback(); hoverIntent.left()
+        expanded = false; pointerInside = false; suspended = false; hoverIntent.left()
         for observer in observers {
             NotificationCenter.default.removeObserver(observer)
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
@@ -722,7 +729,7 @@ final class NotchController {
     }
     func setExpanded(_ value: Bool) {
         collapseTask?.cancel(); hoverTask?.cancel(); hoverTask = nil
-        guard panel != nil, !(transitioning || presentationMode) || !value, value != expanded else { return }
+        guard panel != nil, !(transitioning || presentationMode || suspended) || !value, value != expanded else { return }
         // One SwiftUI animation owns the shape, content and opacity. No NSWindow animator or I/O here.
         if !value { paneTask?.cancel(); displayedTab = selectedTab; paneOpacity = 1 }
         if value { hudTask?.cancel(); hud = nil }

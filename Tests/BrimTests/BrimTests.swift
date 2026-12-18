@@ -838,10 +838,10 @@ import Observation
     let speaker = BluetoothDevice(id: "9", name: "Kitchen", kind: "Speaker")
     // A notice about the system, so only with those on, the way Everything has them.
     controller.deviceConnected(speaker)
-    #expect(controller.hud?.label != "Playing on Kitchen" && controller.feedback != "Playing on Kitchen")
+    #expect(controller.hud?.label != "Playing on Kitchen" && controller.feedback?.text != "Playing on Kitchen")
     preferences.systemChanges = true
     controller.deviceConnected(speaker)
-    #expect(controller.hud?.label == "Playing on Kitchen" || controller.feedback == "Playing on Kitchen")
+    #expect(controller.hud?.label == "Playing on Kitchen" || controller.feedback?.text == "Playing on Kitchen")
 }
 
 @Test @MainActor func levelsAreReadBackFromTheSwitchesAndNeverTurnOnWhatAsksPermission() throws {

@@ -167,7 +167,6 @@
 "Every window. One shortcut." = "Alle vinduer. Én genvej.";
 "Everything you’ve turned on is ready" = "Alt, du har slået til, er klar";
 "Expand" = "Udvid";
-"Expand island" = "Udvid øen";
 "Open on Hover" = "Åbn, når markøren hviler";
 "EXPERIMENTAL" = "EKSPERIMENTEL";
 "Experiments that lean on your Mac’s sensors. Fun, and a little unpredictable." = "Eksperimenter, der bruger din Macs sensorer. Sjove og en smule uforudsigelige.";
@@ -306,7 +305,6 @@
 "Open at Login" = "Åbn ved login";
 "Open Clock" = "Åbn Ur";
 "Open Island" = "Åbn øen";
-"Open island" = "Åbn øen";
 "Open island settings" = "Åbn indstillinger for øen";
 "Open Now Playing" = "Åbn Spiller nu";
 "Open Scale" = "Åbn vægt";
@@ -316,7 +314,6 @@
 "Open the lid normally. Calibration is automatic." = "Åbn låget som normalt. Kalibreringen sker automatisk.";
 "Open the lid to your normal working angle. Brim calibrates automatically." = "Åbn låget til din normale arbejdsvinkel. Brim kalibrerer automatisk.";
 "Open timer" = "Åbn timer";
-"Open timer controls" = "Åbn timerbetjening";
 "Open Trackpad Scale" = "Åbn pegefeltsvægt";
 "Open your MacBook" = "Åbn din MacBook";
 "Paste" = "Indsæt";

@@ -104,7 +104,7 @@ extension NotchController {
         defer { pressureStage = event.stage }
         guard event.stage == 2, pressureStage < 2, gesturesEnabled, containsPointer(NSEvent.mouseLocation) else { return }
         forceClickedAt = ProcessInfo.processInfo.systemUptime
-        feedbackTask?.cancel(); clearFeedback()
+        clearFeedback()
         selectActivity(contextTab(at: NSEvent.mouseLocation))
         setExpanded(true)
     }
@@ -143,7 +143,7 @@ extension NotchController {
     func openShelfFromMenu() { shelfSelected = true; openFromMenu() }
     /// What you asked for comes first: a notice showing in the open island steps aside, rather than covering the
     /// section and then closing the island when its time is up.
-    func openFromMenu() { feedbackTask?.cancel(); clearFeedback(); setExpanded(true); collapseAfterDelay(seconds: 5) }
+    func openFromMenu() { clearFeedback(); setExpanded(true); collapseAfterDelay(seconds: 5) }
     func openSettings() { setExpanded(false); onOpenSettings() }
     func connectTransfers() { preferences?.liveTransfers = true; transfers.start() }
     func connectMedia() {

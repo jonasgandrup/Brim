@@ -66,7 +66,7 @@ struct CompactIsland: View {
             case .files, .drag: symbol("tray.full.fill", .white)
             case .sleep: symbol("moon.zzz.fill", .orange)
             case nil:
-                if controller.feedback != nil { symbol(controller.feedbackSymbol, controller.feedbackTint) }
+                if let feedback = controller.feedback { symbol(feedback.symbol, feedback.tint) }
             }
         }
     }
@@ -97,7 +97,7 @@ struct CompactIsland: View {
             case .drag: symbol("plus.circle.fill", .white)
             case .sleep: symbol("pause.fill", .orange)
             case nil:
-                if controller.feedback != nil { symbol(controller.feedbackSymbol, controller.feedbackTint) }
+                if let feedback = controller.feedback { symbol(feedback.symbol, feedback.tint) }
             }
         }
     }

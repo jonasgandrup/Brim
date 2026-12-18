@@ -18,7 +18,12 @@ struct IslandLayout {
         return CGSize(width: camera.width + (target.width - camera.width) * progress,
                       height: camera.height + (target.height - camera.height) * progress)
     }
-    var expandedSize: CGSize { CGSize(width: max(408, compactSize.width), height: headerHeight + 202) }
+    static let paneMaxHeight: CGFloat = 176
+    static let paneInset: CGFloat = 22
+    var expandedSize: CGSize {
+        CGSize(width: max(408, compactSize.width),
+               height: headerHeight + Self.paneTopGap + Self.paneMaxHeight + Self.paneBottomGap)
+    }
     /// As tall as its contents, as on iPhone, up to the full island. The panel behind it never resizes.
     func fittedSize(_ paneHeight: CGFloat?) -> CGSize {
         guard let paneHeight else { return expandedSize }

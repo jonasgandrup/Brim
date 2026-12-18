@@ -93,45 +93,60 @@ extension NotchController {
             return
         }
         haptic(.land)
-        showFeedback(device.name, symbol: device.symbol, tint: .white, device: device, seconds: 4)
+        showFeedback(device.name, symbol: device.symbol, tint: .white, content: .accessory(device), seconds: 4)
     }
     /// A new screenshot goes onto the file shelf and gets a brief preview, like the iPhone's corner thumbnail.
     func receiveScreenshot(_ url: URL) {
         guard preferences?.notchEnabled == true, preferences?.screenshotShelf == true, shows(.files) else { return }
         shelf.add([url]); shelf.select([url.standardizedFileURL])
+        guard !presentationMode, !suspended else { return }
         selectedTab = .files
-        Task { [weak self] in
+        clearFeedback()
+        screenshotTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
             let image = await ScreenshotWatcher.thumbnail(for: url)
-            guard let self else { return }
+            guard !Task.isCancelled, let self else { return }
+            self.screenshotTask = nil
+            guard self.preferences?.screenshotShelf == true, self.shows(.files),
+                  self.shelf.selectedURLs.contains(url.standardizedFileURL) else { return }
             self.haptic(.land)
-            self.showFeedback(String(localized: "Screenshot"), symbol: "camera.viewfinder", image: image, url: url, seconds: 4)
+            self.showFeedback(String(localized: "Screenshot"), symbol: "camera.viewfinder",
+                              content: image.map { .screenshot($0, url) } ?? .notice(nil), seconds: 4)
         }
     }
+    func cancelScreenshot() {
+        screenshotTask?.cancel(); screenshotTask = nil
+        if case .screenshot = feedback?.content { dismissFeedback() }
+    }
+
     // MARK: Feedback presentation
 
     func showFeedback(_ text: String, symbol: String, tint: Color = .green,
-                      image: NSImage? = nil, url: URL? = nil, action: (title: String, url: URL)? = nil, device: BluetoothDevice? = nil, seconds: Double = 3) {
-        guard preferences?.notchEnabled == true else { return }
-        if preferences?.smallNotices == true, image == nil, action == nil, device == nil { showHUD(.init(symbol: symbol, tint: tint, label: text), seconds: seconds); return }
+                      content: IslandFeedback.Content = .notice(nil), seconds: Double = 3) {
+        guard preferences?.notchEnabled == true, !presentationMode, !suspended else { return }
+        if preferences?.smallNotices == true, case .notice(nil) = content {
+            showHUD(.init(symbol: symbol, tint: tint, label: text), seconds: seconds)
+            return
+        }
+        screenshotTask?.cancel(); screenshotTask = nil
         feedbackTask?.cancel(); hudTask?.cancel(); hud = nil
-        feedback = text; feedbackSymbol = symbol; feedbackTint = tint
-        feedbackImage = image; feedbackURL = url; feedbackAction = action; feedbackDevice = device
+        feedback = IslandFeedback(text: text, symbol: symbol, tint: tint, content: content)
         setExpanded(true)
         announce(text)
         feedbackTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled, let self else { return }
-            self.clearFeedback()
-            if !self.pointerInside { self.setExpanded(false) }
+            self.dismissFeedback()
         }
     }
     func dismissFeedback() {
-        feedbackTask?.cancel()
         clearFeedback()
         if !pointerInside { setExpanded(false) }
     }
     func clearFeedback() {
-        feedback = nil; feedbackImage = nil; feedbackURL = nil; feedbackAction = nil; feedbackDevice = nil
+        feedbackTask?.cancel(); feedbackTask = nil
+        screenshotTask?.cancel(); screenshotTask = nil
+        if feedback != nil { feedback = nil }
     }
     /// The trackpad only plays this while a finger rests on it, so it's felt, never heard.
     enum Haptic { case open, land, finish }
@@ -174,4 +189,18 @@ struct IslandHUD: Equatable {
     var charging = false
     /// What VoiceOver says.
     var announcement: String { battery.map { String(localized: "\(label), \($0)%") } ?? label }
+}
+
+/// A single notice owns its content, so replacing or clearing it releases the image and action too.
+struct IslandFeedback {
+    enum Content {
+        case notice((title: String, url: URL)?)
+        case screenshot(NSImage, URL)
+        case accessory(BluetoothDevice)
+    }
+
+    let text: String
+    let symbol: String
+    let tint: Color
+    let content: Content
 }

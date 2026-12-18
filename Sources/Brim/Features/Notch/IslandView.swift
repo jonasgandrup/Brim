@@ -50,7 +50,8 @@ struct IslandView: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                         if !controller.showsNotice { controller.receivePaneHeight(height) }
                     }
-                    .frame(width: (notice ? layout.noticeSize : layout.expandedSize).width - 44, height: notice ? IslandLayout.noticeContentHeight : 176, alignment: .top)
+                    .frame(width: (notice ? layout.noticeSize : layout.expandedSize).width - 2 * IslandLayout.paneInset,
+                           height: notice ? IslandLayout.noticeContentHeight : IslandLayout.paneMaxHeight, alignment: .top)
                     .padding(.top, layout.headerHeight + IslandLayout.paneTopGap)
                     .opacity(controller.expanded ? 1 : 0)
                     .blur(radius: controller.expanded || reduceMotion ? 0 : 6)
@@ -118,7 +119,7 @@ struct IslandView: View {
                 IslandTabBar(selection: $controller.selectedTab,
                              tabs: IslandTabBar.items(for: controller.visibleTabs, downloads: preferences.liveTransfers || controller.transfers.hasRunning))
             }
-            if controller.feedback != nil { feedbackContent }
+            if let feedback = controller.feedback { feedbackContent(feedback) }
             else if controller.dropTargeted && controller.dropIsFiles && controller.airDropAvailable {
                 DropZonesView(zone: controller.dropZone).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if controller.paneMounted {
@@ -148,28 +149,29 @@ struct IslandView: View {
             }
         }
     }
-    @ViewBuilder private var feedbackContent: some View {
-        if let device = controller.feedbackDevice {
+    @ViewBuilder private func feedbackContent(_ feedback: IslandFeedback) -> some View {
+        switch feedback.content {
+        case .accessory(let device):
             AccessoryFeedbackView(device: device)
-        } else if let feedback = controller.feedback, let image = controller.feedbackImage {
+        case .screenshot(let image, let url):
             VStack(spacing: 8) {
                 Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 104)
                     .clipShape(RoundedRectangle(cornerRadius: IslandStyle.smallRadius, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: IslandStyle.smallRadius, style: .continuous).strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
                     .shadow(color: .black.opacity(0.5), radius: 10, y: 4)
-                    .onDrag { controller.feedbackURL.flatMap { NSItemProvider(contentsOf: $0) } ?? NSItemProvider() }
+                    .onDrag { NSItemProvider(contentsOf: url) ?? NSItemProvider() }
                     .help("Drag the screenshot anywhere")
-                Text(feedback).font(.system(size: 12, weight: .medium)).foregroundStyle(.primary)
+                Text(verbatim: feedback.text).font(.system(size: 12, weight: .medium)).foregroundStyle(.primary)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if let feedback = controller.feedback {
+        case .notice(let action):
             HStack(spacing: 12) {
-                Image(systemName: controller.feedbackSymbol).font(.system(size: 17, weight: .semibold)).symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(controller.feedbackTint)
-                    .frame(width: 36, height: 36).background(controller.feedbackTint.opacity(0.16), in: Circle())
-                    .symbolEffect(.bounce, value: feedback)
-                Text(feedback).font(.system(size: 13, weight: .semibold)).lineLimit(2)
+                Image(systemName: feedback.symbol).font(.system(size: 17, weight: .semibold)).symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(feedback.tint)
+                    .frame(width: 36, height: 36).background(feedback.tint.opacity(0.16), in: Circle())
+                    .symbolEffect(.bounce, value: feedback.text)
+                Text(verbatim: feedback.text).font(.system(size: 13, weight: .semibold)).lineLimit(2)
                 Spacer(minLength: 0)
-                if let action = controller.feedbackAction {
+                if let action {
                     Button {
                         NSWorkspace.shared.open(action.url); controller.dismissFeedback()
                     } label: {
