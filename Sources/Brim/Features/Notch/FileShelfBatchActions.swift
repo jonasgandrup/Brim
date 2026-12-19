@@ -2,8 +2,8 @@ import AppKit
 import UniformTypeIdentifiers
 
 extension FileShelfActions: NSSharingServiceDelegate {
-    var canAirDrop: Bool {
-        guard let urls = shelf?.availableSelection, !urls.isEmpty,
+    func canAirDrop(_ urls: [URL]) -> Bool {
+        guard !urls.isEmpty,
               let service = NSSharingService(named: .sendViaAirDrop) else { return false }
         return service.canPerform(withItems: urls)
     }
@@ -209,8 +209,6 @@ enum ShelfImageTools {
 }
 
 extension FileShelfActions {
-    var selectionHasImages: Bool { shelf?.availableSelection.contains(where: ShelfImageTools.isImage) ?? false }
-
     func convertImages(to type: UTType) { runImageJob(.convert) { try ShelfImageTools.convert($0, to: type) } }
     func stripImageMetadata() { runImageJob(.stripMetadata) { try ShelfImageTools.stripMetadata($0) } }
     func resizeImages(longestSide: Int? = nil, scale: Double? = nil) {

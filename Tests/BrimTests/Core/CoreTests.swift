@@ -33,16 +33,16 @@ import Testing
     for chunk in [bytes[..<12], bytes[12..<100_000], bytes[100_000...]] {
         NowPlayingHelperLine.consume(chunk, partial: &partial) { replies.append($0) }
     }
-    #expect(replies == [.listening, .reply(payload), .changed, .reply("next")])
+    #expect(replies == [.listening, .reply(Data(payload.utf8)), .changed, .reply(Data("next".utf8))])
     #expect(partial.isEmpty)
 }
 
 @Test func helperAnnouncementsAreToldApartFromAnswers() {
-    #expect(NowPlayingHelperLine("listening") == .listening)
-    #expect(NowPlayingHelperLine("changed") == .changed)
+    #expect(NowPlayingHelperLine(Data("listening".utf8)) == .listening)
+    #expect(NowPlayingHelperLine(Data("changed".utf8)) == .changed)
     // The script's own empty return value when it ends isn't an answer to anything.
-    #expect(NowPlayingHelperLine("") == .ignored)
-    #expect(NowPlayingHelperLine(#"{"available":true}"#) == .reply(#"{"available":true}"#))
+    #expect(NowPlayingHelperLine(Data("".utf8)) == .ignored)
+    #expect(NowPlayingHelperLine(Data(#"{"available":true}"#.utf8)) == .reply(Data(#"{"available":true}"#.utf8)))
 }
 
 @Test func partialDownloadNamesMapToTheirFinalFiles() {
@@ -108,7 +108,7 @@ import Testing
         for chunk in [bytes[4..<split], Data(), bytes[split...]] {
             NowPlayingHelperLine.consume(chunk, partial: &partial) { lines.append($0) }
         }
-        #expect(lines == [.ignored, .reply("🎧"), .changed, .ignored, .reply("next")])
+        #expect(lines == [.ignored, .reply(Data("🎧".utf8)), .changed, .ignored, .reply(Data("next".utf8))])
         #expect(partial == Data("tail".utf8))
     }
 }

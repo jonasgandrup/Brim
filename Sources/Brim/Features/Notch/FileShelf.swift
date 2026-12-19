@@ -2,12 +2,6 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct ShelfFile: Identifiable, Equatable {
-    let url: URL
-    var id: URL { url }
-    var name: String { url.lastPathComponent }
-}
-
 /// Stores file references only. Adding/removing an item never copies, moves or deletes the source.
 @MainActor @Observable
 final class FileShelf {
@@ -15,11 +9,16 @@ final class FileShelf {
     /// When set, the shelf remembers its files across relaunches as bookmarks (references that follow a
     /// moved or renamed file), never as copies. Clearing it forgets the saved list.
     @ObservationIgnored var persistence: UserDefaults? {
-        didSet { if persistence == nil { oldValue?.removeObject(forKey: Self.storageKey) } else { save() } }
+        didSet {
+            if persistence == nil {
+                bookmarks = ShelfBookmarks()
+                oldValue?.removeObject(forKey: Self.storageKey)
+            } else { save() }
+        }
     }
     static let storageKey = "fileShelfBookmarks"
     /// The last bookmark made for each file, kept so one moved while Brim runs is still saved and found again.
-    @ObservationIgnored private var bookmarks: [URL: Data] = [:]
+    @ObservationIgnored private var bookmarks = ShelfBookmarks()
     var message: String?
     private(set) var selectedURLs: Set<URL> = []
     var systemUIActive = false
@@ -33,12 +32,8 @@ final class FileShelf {
     func select(_ urls: Set<URL>) { selectedURLs = Set(urls.map(\.standardizedFileURL)).intersection(Set(files.map(\.url))) }
     func removeSelection() { files.removeAll { selectedURLs.contains($0.url) }; selectedURLs.removeAll() }
     @discardableResult func add(_ urls: [URL]) -> Int {
-        var next = files, inserted = 0
-        for url in urls where url.isFileURL {
-            let normalized = url.standardizedFileURL
-            guard FileManager.default.fileExists(atPath: normalized.path), !next.contains(where: { $0.url == normalized }) else { continue }
-            next.append(ShelfFile(url: normalized)); inserted += 1
-        }
+        let next = ShelfFile.adding(urls, to: files)
+        let inserted = next.count - files.count
         // Assigned once: every change to the list saves it again.
         if inserted > 0 { files = next }
         message = inserted > 0 ? nil : String(localized: "No new accessible files were added.")
@@ -55,12 +50,9 @@ final class FileShelf {
     func clear() { files.removeAll(); selectedURLs.removeAll(); message = nil }
     private func save() {
         guard let persistence else { return }
-        var kept: [URL: Data] = [:]
-        for file in files {
-            kept[file.url] = (try? file.url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)) ?? bookmarks[file.url]
+        let saved = bookmarks.snapshot(for: files) { url in
+            try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
         }
-        bookmarks = kept
-        let saved = files.compactMap { kept[$0.url] }
         if saved.isEmpty { persistence.removeObject(forKey: Self.storageKey) } else { persistence.set(saved, forKey: Self.storageKey) }
     }
     /// Brings back the files saved by an earlier session that still exist.
@@ -70,7 +62,8 @@ final class FileShelf {
         for bookmark in bookmarks {
             var stale = false
             guard let url = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting], relativeTo: nil, bookmarkDataIsStale: &stale) else { continue }
-            urls.append(url); self.bookmarks[url.standardizedFileURL] = bookmark
+            urls.append(url)
+            self.bookmarks.restore(bookmark, for: url.standardizedFileURL, isStale: stale)
         }
         if !urls.isEmpty { add(urls); message = nil }
         Log.shelf.debug("Restored \(urls.count) of \(bookmarks.count) shelf files")
@@ -136,43 +129,46 @@ struct FileShelfView: View {
     let dropTargeted: Bool
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if !shelf.files.isEmpty { IslandPaneHeader {
-                if shelf.selectedURLs.count > 1 {
-                    Text("\(shelf.selectedURLs.count)").monospacedDigit().foregroundStyle(.tertiary)
-                }
-                Menu {
-                    Button("AirDrop…", systemImage: "dot.radiowaves.up.forward") { shelf.actions.airDrop() }
-                        .disabled(!shelf.actions.canAirDrop)
-                    Button("Compress…", systemImage: "doc.zipper") { shelf.actions.chooseArchiveDestination() }
-                    Button("Copy Files", systemImage: "doc.on.doc") { shelf.actions.copy() }
-                    Button("Copy Path", systemImage: "link") { shelf.actions.copyPaths() }
-                    Button("Reveal in Finder", systemImage: "folder") { shelf.actions.reveal() }
-                    Button("Copy to Folder…", systemImage: "folder.badge.plus") { shelf.actions.copyToFolder() }
-                    Button("Rename…", systemImage: "pencil") { shelf.actions.rename() }
-                    Menu("Image Tools", systemImage: "photo") {
-                        Button("Convert to PNG") { shelf.actions.convertImages(to: .png) }
-                        Button("Convert to JPEG") { shelf.actions.convertImages(to: .jpeg) }
-                        Button("Convert to HEIC") { shelf.actions.convertImages(to: .heic) }
-                        Divider()
-                        Menu("Resize") {
-                            ForEach(ShelfImageTools.resizeOptions, id: \.self) { side in
-                                Button("Longest Side \(side) px") { shelf.actions.resizeImages(longestSide: side) }
+            if !shelf.files.isEmpty {
+                let selection = shelf.availableSelection
+                IslandPaneHeader {
+                    if shelf.selectedURLs.count > 1 {
+                        Text("\(shelf.selectedURLs.count)").monospacedDigit().foregroundStyle(.tertiary)
+                    }
+                    Menu {
+                        Button("AirDrop…", systemImage: "dot.radiowaves.up.forward") { shelf.actions.airDrop() }
+                            .disabled(!shelf.actions.canAirDrop(selection))
+                        Button("Compress…", systemImage: "doc.zipper") { shelf.actions.chooseArchiveDestination() }
+                        Button("Copy Files", systemImage: "doc.on.doc") { shelf.actions.copy() }
+                        Button("Copy Path", systemImage: "link") { shelf.actions.copyPaths() }
+                        Button("Reveal in Finder", systemImage: "folder") { shelf.actions.reveal() }
+                        Button("Copy to Folder…", systemImage: "folder.badge.plus") { shelf.actions.copyToFolder() }
+                        Button("Rename…", systemImage: "pencil") { shelf.actions.rename() }
+                        Menu("Image Tools", systemImage: "photo") {
+                            Button("Convert to PNG") { shelf.actions.convertImages(to: .png) }
+                            Button("Convert to JPEG") { shelf.actions.convertImages(to: .jpeg) }
+                            Button("Convert to HEIC") { shelf.actions.convertImages(to: .heic) }
+                            Divider()
+                            Menu("Resize") {
+                                ForEach(ShelfImageTools.resizeOptions, id: \.self) { side in
+                                    Button("Longest Side \(side) px") { shelf.actions.resizeImages(longestSide: side) }
+                                }
+                                Button("Half Size") { shelf.actions.resizeImages(scale: 0.5) }
                             }
-                            Button("Half Size") { shelf.actions.resizeImages(scale: 0.5) }
-                        }
-                        Divider()
-                        Button("Remove Metadata") { shelf.actions.stripImageMetadata() }
-                    }.disabled(!shelf.actions.selectionHasImages)
-                } label: {
-                    Image(systemName: shelf.compressing ? "hourglass" : "ellipsis.circle").frame(width: 20, height: 20)
-                }.menuStyle(.borderlessButton).fixedSize()
-                    .disabled(shelf.availableSelection.isEmpty || shelf.compressing)
-                    .help("Actions for selected files").accessibilityLabel("File actions")
-                Button { shelf.actions.preview() } label: { Image(systemName: "eye").frame(width: 20, height: 20) }
-                    .help("Quick Look · Space").accessibilityLabel("Quick Look").disabled(shelf.files.isEmpty)
-                FileShareButton(shelf: shelf).frame(width: 20, height: 20)
-                Button("Clear") { shelf.clear() }.disabled(shelf.compressing)
-            } }
+                            Divider()
+                            Button("Remove Metadata") { shelf.actions.stripImageMetadata() }
+                        }.disabled(!selection.contains(where: ShelfImageTools.isImage))
+                    } label: {
+                        Image(systemName: shelf.compressing ? "hourglass" : "ellipsis.circle").frame(width: 20, height: 20)
+                    }.menuStyle(.borderlessButton).fixedSize()
+                        .disabled(selection.isEmpty || shelf.compressing)
+                        .help("Actions for selected files").accessibilityLabel("File actions")
+                    Button { shelf.actions.preview() } label: { Image(systemName: "eye").frame(width: 20, height: 20) }
+                        .help("Quick Look · Space").accessibilityLabel("Quick Look").disabled(shelf.files.isEmpty)
+                    FileShareButton(shelf: shelf).frame(width: 20, height: 20)
+                    Button("Clear") { shelf.clear() }.disabled(shelf.compressing)
+                }
+            }
             if shelf.files.isEmpty {
                 IslandEmptyState(symbol: dropTargeted ? "tray.and.arrow.down.fill" : "tray.and.arrow.down",
                                  title: dropTargeted ? "Release to Keep Files Here" : "Drop Files Here",

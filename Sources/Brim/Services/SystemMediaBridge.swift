@@ -1,30 +1,5 @@
 import Foundation
 
-/// The current macOS Now Playing feed is not a public API. Keep compatibility access
-/// isolated in a scripting process; failure leaves the native adapters usable.
-struct SystemMediaSnapshot: Decodable, Sendable {
-    var available: Bool
-    var title: String?
-    var artist: String?
-    var source: String?
-    var sourceName: String?
-    var rate: Double?
-    var duration: Double?
-    var position: Double?
-    var artwork: String?
-    var identifier: String? = nil
-    var canSeek: Bool? = nil
-    var playerPath: String? = nil
-    var changing: Bool? = nil
-    /// There's a cover, left out because the read said Brim already has it.
-    var coverHeld: Bool? = nil
-    var processID: Int32? = nil
-    /// The app behind a helper process that publishes media on its behalf.
-    var parentSource: String? = nil
-    var hasMedia: Bool { available && !(title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }
-    var isPlaying: Bool { hasMedia && (rate ?? 0) > 0 }
-}
-
 struct MediaTimeline: Sendable {
     let duration: TimeInterval
     let position: TimeInterval
@@ -44,218 +19,29 @@ struct MediaTimeline: Sendable {
 
 enum MediaScriptRunner {
     static func run(_ script: String, javaScript: Bool = false, arguments: [String] = [], timeout: TimeInterval = 4) async -> (String, Bool) {
+        let result = await output(script, javaScript: javaScript, arguments: arguments, timeout: timeout)
+        return (result.text, result.succeeded)
+    }
+    static func output(_ script: String, javaScript: Bool, arguments: [String], timeout: TimeInterval = 4) async -> ProcessRunner.Result {
         let result = await ProcessRunner.run("/usr/bin/osascript", arguments: (javaScript ? ["-l", "JavaScript"] : []) + ["-e", script] + arguments, timeout: timeout)
         if !result.succeeded { Log.media.debug("Media script failed (status \(result.status), timed out: \(result.timedOut))") }
-        return (result.text, result.succeeded)
+        return result
     }
 }
 
-/// One long-lived scripting process answers Now Playing reads over stdin/stdout, instead of a new
-/// `osascript` launch per poll. Requests are answered in order. It also says when playback changes, so Brim
-/// reads then instead of asking at all. A helper that hangs or quits comes back by itself, and a periodic
-/// one-shot comparison stops trusting its answers if it ever disagrees.
-final class NowPlayingHelper: @unchecked Sendable {
+extension NowPlayingHelper {
     static let shared = NowPlayingHelper()
-    private let lock = NSLock()
-    private var process: Process?
-    private var input: FileHandle?
-    private var buffer = Data()
-    private struct Request {
-        let id: Int
-        let continuation: CheckedContinuation<String?, Never>
-        let timeout: Task<Void, Never>
-    }
-    private var pending: [Request] = []
-    private let writer = DispatchQueue(label: "Brim.NowPlaying.write", qos: .userInitiated)
-    private let writeLine: @Sendable (FileHandle, Data) throws -> Void
 
-    init(writeLine: @escaping @Sendable (FileHandle, Data) throws -> Void = { try $0.write(contentsOf: $1) }) {
-        self.writeLine = writeLine
-    }
-    private var restart: Task<Void, Never>?
-    private var catchUpOnLaunch = false
-    private var nextID = 0
-    private var served = 0
-    /// Until when the helper's answers aren't used after failing its check. It keeps running for its announcements, so
-    /// Brim still reads only when something changes, through a one-shot launch. Trusted again later: one bad moment
-    /// shouldn't cost a scripting launch per change for as long as Brim runs.
-    private var distrustedUntil: TimeInterval = 0
-    static let distrustFor: TimeInterval = 1800
-    private var trustedLocked: Bool { ProcessInfo.processInfo.systemUptime >= distrustedUntil }
-    private var lastVerified: TimeInterval = -.infinity
-    /// Bounds memory growth inside the scripting runtime.
-    private let recycleAfter = 600
-    private var changeHandler: (@Sendable () -> Void)?
-    /// Brim is relying on the announcements, so a helper that quits or hangs is started again without being asked.
-    private var keepAlive = false
-    private var launchedAt: TimeInterval = 0
-    /// Counts helpers started, so output is matched to the one that wrote it.
-    private var launches = 0
-    private var quickExits = 0
-
-    var trusted: Bool { lock.withLock { trustedLocked } }
-    /// Already up and trusted with a request.
-    var isRunning: Bool { lock.withLock { trustedLocked && process?.isRunning == true } }
-    /// Called, off the main thread, when the helper sees playback change in any player.
-    var onChange: (@Sendable () -> Void)? {
-        get { lock.withLock { changeHandler } }
-        set { lock.withLock { changeHandler = newValue } }
-    }
-    /// Starts over with a fresh process, used only for its announcements until it's trusted again.
-    func distrust(reason: String) {
-        Log.media.error("Now Playing helper answers not trusted: \(reason, privacy: .public)")
-        let failed = lock.withLock { distrustedUntil = ProcessInfo.processInfo.systemUptime + Self.distrustFor; let failed = tearDownLocked(); relaunchLaterLocked(); return failed }
-        failed.forEach { $0.resume(returning: nil) }
-    }
-    /// MediaService requests the initial snapshot itself. Only a *restart* needs a catch-up.
-    func keepListening() {
-        lock.withLock {
-            guard !keepAlive else { return }
-            keepAlive = true
-            quickExits = 0
-            _ = launchIfNeededLocked()
-        }
-    }
-
-    /// Reads during backoff can use the one-shot adapter but must not launch additional listeners.
-    private func relaunchLaterLocked() {
-        guard keepAlive, restart == nil else { return }
-        quickExits = ProcessInfo.processInfo.systemUptime - launchedAt < 30 ? min(quickExits + 1, 6) : 0
-        let delay = min(60, 1 << quickExits)
-        restart = Task.detached(priority: .utility) { [weak self] in
-            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-            guard let self else { return }
-            self.lock.withLock {
-                guard !Task.isCancelled, self.keepAlive else { return }
-                self.restart = nil
-                self.catchUpOnLaunch = true
-                _ = self.launchIfNeededLocked()
+    convenience init(writeLine: @escaping @Sendable (FileHandle, Data) throws -> Void = { try $0.write(contentsOf: $1) }) {
+        self.init(executable: URL(fileURLWithPath: "/usr/bin/osascript"),
+                  arguments: ["-l", "JavaScript", "-e", SystemMediaBridge.serveScript],
+                  report: { diagnostic in
+            switch diagnostic {
+            case .distrusted(let reason): Log.media.error("Now Playing helper answers not trusted: \(reason, privacy: .public)")
+            case .timeout: Log.media.notice("Now Playing helper didn’t answer in time; restarting it")
+            case .launchFailed(let message): Log.media.error("Couldn’t start the Now Playing helper: \(message, privacy: .public)")
             }
-        }
-    }
-    /// Only verify an established helper on a real read. Starting a second copy at launch
-    /// would compare two equally fresh instances and delay the first frame.
-    static let verificationInterval: TimeInterval = 600
-    func dueForVerification(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
-        lock.withLock {
-            guard now - lastVerified >= Self.verificationInterval else { return false }
-            lastVerified = now; return true
-        }
-    }
-    /// The helper frames complete lines as bytes before decoding UTF-8.
-    static func requestLine(_ arguments: [String]) -> Data? {
-        try? JSONSerialization.data(withJSONObject: arguments, options: .withoutEscapingSlashes)
-    }
-    func read(_ arguments: [String]) async -> String? {
-        guard !Task.isCancelled, let line = Self.requestLine(arguments) else { return nil }
-        return await withCheckedContinuation { continuation in
-            let queued = lock.withLock {
-                guard let input = launchIfNeededLocked() else { return false }
-                nextID += 1
-                let id = nextID
-                let timeout = Task.detached(priority: .utility) { [weak self] in
-                    do { try await Task.sleep(for: .seconds(4)) } catch { return }
-                    self?.failRequest(id, timedOut: true)
-                }
-                pending.append(Request(id: id, continuation: continuation, timeout: timeout))
-                // A full pipe must never keep the timeout, reply handler or stop() from taking
-                // the lock. Enqueue in request order and only ever write to this launch's pipe.
-                writer.async { [weak self] in
-                    guard let self, self.lock.withLock({ self.input === input }) else { return }
-                    do { try self.writeLine(input, line + Data([0x0A])) }
-                    catch { self.failRequest(id, timedOut: false) }
-                }
-                return true
-            }
-            if !queued { continuation.resume(returning: nil) }
-        }
-    }
-    private func failRequest(_ id: Int, timedOut: Bool) {
-        let failed: [CheckedContinuation<String?, Never>] = lock.withLock {
-            guard pending.contains(where: { $0.id == id }) else { return [] }
-            if timedOut { Log.media.notice("Now Playing helper didn’t answer in time; restarting it") }
-            let failed = tearDownLocked(); relaunchLaterLocked(); return failed
-        }
-        failed.forEach { $0.resume(returning: nil) }
-    }
-    private func launchIfNeededLocked() -> FileHandle? {
-        guard keepAlive, restart == nil else { return nil }
-        if served >= recycleAfter, pending.isEmpty { _ = tearDownLocked() }
-        if let process, process.isRunning, let input { return input }
-        // A helper that died before its end was handled leaves requests nothing will answer now.
-        let orphaned = tearDownLocked()
-        if !orphaned.isEmpty { DispatchQueue.global(qos: .utility).async { orphaned.forEach { $0.resume(returning: nil) } } }
-        launchedAt = ProcessInfo.processInfo.systemUptime
-        launches += 1
-        let launch = launches
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-l", "JavaScript", "-e", SystemMediaBridge.serveScript]
-        let stdin = Pipe(), stdout = Pipe()
-        process.standardInput = stdin; process.standardOutput = stdout; process.standardError = FileHandle.nullDevice
-        stdout.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty { handle.readabilityHandler = nil } else { self?.receive(chunk, from: launch) }
-        }
-        process.terminationHandler = { [weak self] ended in self?.ended(ended) }
-        do { try process.run() } catch {
-            Log.media.error("Couldn’t start the Now Playing helper: \(error.localizedDescription, privacy: .public)")
-            relaunchLaterLocked(); return nil
-        }
-        self.process = process; self.input = stdin.fileHandleForWriting; served = 0; buffer.removeAll()
-        lastVerified = launchedAt
-        return input
-    }
-    private func receive(_ chunk: Data, from launch: Int) {
-        var replies: [(CheckedContinuation<String?, Never>, String)] = []
-        var changed: (@Sendable () -> Void)?
-        lock.withLock {
-            // Late output from a helper already replaced would answer the new one's requests.
-            guard launch == launches, process != nil else { return }
-            NowPlayingHelperLine.consume(chunk, partial: &buffer) { line in
-                switch line {
-                case .listening:
-                    if catchUpOnLaunch { changed = changeHandler; catchUpOnLaunch = false }
-                case .changed: changed = changeHandler
-                case .ignored: break
-                case .reply(let text):
-                    guard !pending.isEmpty else { return }
-                    served += 1
-                    let request = pending.removeFirst()
-                    request.timeout.cancel()
-                    replies.append((request.continuation, text))
-                }
-            }
-        }
-        replies.forEach { $0.0.resume(returning: $0.1) }
-        changed?()
-    }
-    private func ended(_ process: Process) {
-        let failed: [CheckedContinuation<String?, Never>] = lock.withLock {
-            guard process === self.process else { return [] }
-            let failed = tearDownLocked(); relaunchLaterLocked(); return failed
-        }
-        failed.forEach { $0.resume(returning: nil) }
-    }
-    /// Stops the helper and hands back every waiting request so the caller can fail them outside the lock.
-    private func tearDownLocked() -> [CheckedContinuation<String?, Never>] {
-        let waiting = pending.map { request in
-            request.timeout.cancel()
-            return request.continuation
-        }
-        pending.removeAll()
-        if let process, process.isRunning { process.terminate() }
-        if let input { writer.async { try? input.close() } }
-        process = nil; input = nil; buffer.removeAll()
-        return waiting
-    }
-    func stop() {
-        let failed = lock.withLock {
-            keepAlive = false
-            restart?.cancel(); restart = nil; catchUpOnLaunch = false
-            return tearDownLocked()
-        }
-        failed.forEach { $0.resume(returning: nil) }
+        }, writeLine: writeLine)
     }
 }
 
@@ -575,7 +361,7 @@ enum SystemMediaBridge {
         let helper = NowPlayingHelper.shared
         guard helper.isRunning else { return await MediaScriptRunner.run(script, javaScript: true, arguments: arguments) }
         guard let reply = await helper.read([tag] + arguments) else { return ("", false) }
-        return (reply, true)
+        return (String(decoding: reply, as: UTF8.self), true)
     }
     static func send(_ request: MediaPlaybackRequest, validateOnly: Bool = false) async -> MediaCommandResult {
         let (result, success) = await perform("command", script: commandScript,
@@ -619,14 +405,14 @@ enum SystemMediaBridge {
     static func timingSnapshot(for player: MediaPlayer) async -> SystemMediaSnapshot? {
         await read([player.source, String(player.processID)], coversHeld: nil)
     }
-    private static func decode(_ text: String?) -> SystemMediaSnapshot? {
-        guard let data = text?.data(using: .utf8) else { return nil }
+    private static func decode(_ data: Data?) -> SystemMediaSnapshot? {
+        guard let data else { return nil }
         return try? JSONDecoder().decode(SystemMediaSnapshot.self, from: data)
     }
     private static func oneShotSnapshot(_ arguments: [String], artwork: Bool) async -> SystemMediaSnapshot? {
         guard !Task.isCancelled else { return nil }
-        let (text, success) = await MediaScriptRunner.run(artwork ? readScript : timingScript, javaScript: true, arguments: arguments)
-        return success ? decode(text) : nil
+        let result = await MediaScriptRunner.output(artwork ? readScript : timingScript, javaScript: true, arguments: arguments)
+        return result.succeeded ? decode(result.output) : nil
     }
     /// A nil cover list requests timing and identity only, including on the fallback path.
     private static func read(_ arguments: [String], coversHeld: [String]?) async -> SystemMediaSnapshot? {

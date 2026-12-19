@@ -571,25 +571,28 @@ import Observation
 @Test func calendarPickIgnoresAllDayAndFinishedEvents() {
     let now = Date(timeIntervalSince1970: 1_000_000)
     let hour: TimeInterval = 3600
-    let event = NextEvent.pick(from: [
-        (id: "a", title: "Holiday", start: now - hour, end: now + 10 * hour, allDay: true, meetingURL: nil),
-        (id: "b", title: "Done", start: now - 2 * hour, end: now - hour, allDay: false, meetingURL: nil),
-        (id: "c", title: "Standup", start: now + 12 * 60, end: now + hour, allDay: false, meetingURL: nil),
-        (id: "d", title: "Later", start: now + 5 * hour, end: now + 6 * hour, allDay: false, meetingURL: nil)], now: now)
-    #expect(event?.title == "Standup")
-    #expect(event?.relative(at: now) == "in 12 min")
+    var choice = CalendarChoice<NextEvent>(now: now)
+    func add(_ title: String, _ start: Date, _ end: Date, allDay: Bool = false) {
+        choice.consider(NextEvent(id: title, title: title, start: start, end: end), start: start, end: end, allDay: allDay)
+    }
+    add("Holiday", now - hour, now + 10 * hour, allDay: true)
+    add("Done", now - 2 * hour, now - hour)
+    add("Standup", now + 12 * 60, now + hour)
+    add("Later", now + 5 * hour, now + 6 * hour)
+    #expect(choice.shown?.title == "Standup")
+    #expect(choice.shown?.relative(at: now) == "in 12 min")
 }
 
 @Test func theMeetingComingUpIsAnnouncedWhileAnotherIsUnderway() {
     let now = Date(timeIntervalSince1970: 1_000_000)
-    let events: [NextEvent.Candidate] = [
-        (id: "a", title: "Focus", start: now - 3000, end: now + 600, allDay: false, meetingURL: nil),
-        (id: "b", title: "Standup", start: now + 600, end: now + 1800, allDay: false, meetingURL: nil)]
-    #expect(NextEvent.pick(from: events, now: now)?.title == "Focus")
-    let coming = NextEvent.upcoming(from: events, now: now)
-    #expect(coming?.title == "Standup")
-    // Five minutes before the standup, though the block ends later.
-    #expect(abs(NextEvent.nextLook(after: NextEvent.pick(from: events, now: now), upcoming: coming, now: now) - 300.5) < 0.01)
+    var choice = CalendarChoice<NextEvent>(now: now)
+    for event in [NextEvent(id: "a", title: "Focus", start: now - 3000, end: now + 600),
+                  NextEvent(id: "b", title: "Standup", start: now + 600, end: now + 1800)] {
+        choice.consider(event, start: event.start, end: event.end, allDay: false)
+    }
+    #expect(choice.shown?.title == "Focus")
+    #expect(choice.upcoming?.title == "Standup")
+    #expect(abs(NextEvent.nextLook(after: choice.shown, upcoming: choice.upcoming, now: now) - 300.5) < 0.01)
 }
 
 @Test func weekdayAlarmsSkipTheWeekend() throws {

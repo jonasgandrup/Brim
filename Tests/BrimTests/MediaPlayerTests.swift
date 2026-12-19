@@ -511,13 +511,6 @@ private actor PlaybackFeed {
     media.stop()
 }
 
-@Test func helperRequestsKeepUnicodeInsideOneLine() throws {
-    let arguments = ["read", "", "", "com.spotify.client\nBlåbærsyltetøj 🎵\nid"]
-    let line = try #require(NowPlayingHelper.requestLine(arguments))
-    #expect(!line.contains(0x0A))
-    #expect(try JSONSerialization.jsonObject(with: line) as? [String] == arguments)
-}
-
 @Test func aDistrustedHelperIsNoLongerAskedAnything() {
     let helper = NowPlayingHelper()
     #expect(helper.trusted)
@@ -858,7 +851,7 @@ func realHelperSupportsRepeatedStartReadAndStop() async throws {
             for _ in 0..<6 {
                 group.addTask {
                     guard let reply = await helper.read(["read", "", ""]) else { return false }
-                    return (try? JSONDecoder().decode(SystemMediaSnapshot.self, from: Data(reply.utf8))) != nil
+                    return (try? JSONDecoder().decode(SystemMediaSnapshot.self, from: reply)) != nil
                 }
             }
             var results: [Bool] = []
@@ -1011,13 +1004,6 @@ func helperOnlyRequestsMissingCoversForDisplay() async {
     #expect(media.coversHeld.count == 2)
     media.apply(.init(available: true))
     #expect(media.coversHeld.isEmpty && media.displayArtwork == nil)
-}
-
-@Test func asciiCoverHintsRoundTripWithoutChangingFraming() throws {
-    let arguments = ["read", "", ""] + (1...24).map { "app\nSong \($0)\nidentifier" }
-    let line = try #require(NowPlayingHelper.requestLine(arguments))
-    #expect(!line.contains(10))
-    #expect(try JSONSerialization.jsonObject(with: line) as? [String] == arguments)
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["BRIM_TEST_MEDIA_HELPER"] == "1"))

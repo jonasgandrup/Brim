@@ -19,17 +19,52 @@ import Foundation
     }
 
     static func main() async throws {
+        let keys = ["read", "", ""] + (0..<24).map { "com.apple.Music\n🎵 Song \($0) / Title\nID \($0)" }
+        await measure("Encode 100 requests, 24 cover keys") {
+            var bytes = 0
+            for _ in 0..<100 { bytes += NowPlayingHelper.requestLine(keys)!.count }
+            return bytes
+        }
         let chunks = Array(repeating: Data(repeating: 65, count: 4096), count: 512) + [Data("\nchanged\n".utf8)]
         await measure("Media pipe, 2 MiB") {
             var partial = Data(), size = 0
             for chunk in chunks {
                 NowPlayingHelperLine.consume(chunk, partial: &partial) { line in
-                    if case .reply(let text) = line { size += text.utf8.count }
+                    if case .reply(let data) = line { size += data.count }
                     if line == .changed { size += 1 }
                 }
             }
             precondition(size == 2_097_153 && partial.isEmpty)
             return size
+        }
+        let json = [Data(#"{"available":true,"title":"Music","artwork":""#.utf8)] + chunks.dropLast() + [Data("\"}\n".utf8)]
+        await measure("Media pipe through JSON decode, 2 MiB") {
+            var partial = Data(), reply: Data?
+            for chunk in json {
+                NowPlayingHelperLine.consume(chunk, partial: &partial) { line in
+                    if case .reply(let data) = line { reply = data }
+                }
+            }
+            let snapshot = try! JSONDecoder().decode(SystemMediaSnapshot.self, from: reply!)
+            precondition(snapshot.title == "Music" && snapshot.artwork?.utf8.count == 2_097_152)
+            return snapshot.artwork!.utf8.count
+        }
+        let now = Date(timeIntervalSinceReferenceDate: 1_000_000)
+        for count in [20, 500] {
+            typealias Event = (id: String, title: String, start: Date, end: Date, allDay: Bool, meetingURL: URL?)
+            var events = [Event]()
+            for i in 0..<count {
+                let start = now.addingTimeInterval(Double(i * 37 % count) * 60 - 60)
+                events.append((String(i), "Meeting", start, start + 1800, false, nil))
+            }
+            await measure("Calendar selection, \(count) events") {
+                var result = CalendarChoice<Event>(now: now)
+                for event in events {
+                    result.consider(event, start: event.start, end: event.end, allDay: event.allDay)
+                }
+                precondition(result.shown?.start == now - 60 && result.upcoming?.start == now + 60)
+                return result.shown!.title.count + result.upcoming!.title.count
+            }
         }
         let frame = CGRect(x: 10, y: 10, width: 800, height: 600)
         let candidates = (1...300).map { ThumbnailMatch.Candidate(windowID: UInt32($0), pid: 7, title: "Editor", frame: frame) }
@@ -47,6 +82,15 @@ import Foundation
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         for i in 0..<2000 { try Data().write(to: root.appendingPathComponent("file-\(i).txt")) }
+        let urls = (0..<1000).map { root.appendingPathComponent("file-\($0).txt", isDirectory: false) }
+        for count in [5, 1000] {
+            let batch = Array(urls.prefix(count))
+            await measure("Shelf drop, \(count) files") {
+                let files = ShelfFile.adding(batch, to: [])
+                precondition(files.count == count && files.last?.url == batch.last?.standardizedFileURL)
+                return files.count
+            }
+        }
         let scanner = DownloadScanner(directory: root)
         let fd = await scanner.openDirectory()
         precondition(fd >= 0)

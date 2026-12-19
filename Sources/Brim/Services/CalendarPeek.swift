@@ -17,17 +17,6 @@ struct NextEvent: Equatable, Sendable {
         let minutes = max(1, Int((start.timeIntervalSince(now) / 60).rounded(.up)))
         return String(localized: "in \(BatteryDetails.duration(minutes: minutes))")
     }
-    typealias Candidate = (id: String, title: String, start: Date, end: Date, allDay: Bool, meetingURL: URL?)
-    /// Picks the first timed event that hasn't ended. All-day events are never "next".
-    static func pick(from events: [Candidate], now: Date) -> NextEvent? {
-        events.filter { !$0.allDay && $0.end > now }.sorted { $0.start < $1.start }.first
-            .map { NextEvent(id: $0.id, title: $0.title, start: $0.start, end: $0.end, meetingURL: $0.meetingURL) }
-    }
-    /// The first timed event still to start: the one to announce, even while another (the one shown) is under way.
-    static func upcoming(from events: [Candidate], now: Date) -> NextEvent? {
-        events.filter { !$0.allDay && $0.start > now }.sorted { $0.start < $1.start }.first
-            .map { NextEvent(id: $0.id, title: $0.title, start: $0.start, end: $0.end, meetingURL: $0.meetingURL) }
-    }
     /// Between calendar edits only the clock moves things on: look again five minutes before the event (or the one
     /// coming up after it), when it ends, and hourly as the next day's window moves forward.
     static func nextLook(after event: NextEvent?, upcoming: NextEvent? = nil, now: Date) -> TimeInterval {
@@ -49,6 +38,7 @@ enum MeetingLink {
     }
     static func find(url: URL?, location: String?, notes: String?) -> URL? {
         if let url, isMeeting(url) { return url }
+        guard location?.isEmpty == false || notes?.isEmpty == false else { return nil }
         let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
         for text in [location, notes].compactMap({ $0 }) where !text.isEmpty {
             let range = NSRange(text.startIndex..., in: text)
@@ -102,26 +92,19 @@ enum MeetingLink {
         guard let store, access == .granted else { return }
         let now = Date()
         let predicate = store.predicateForEvents(withStart: now, end: now.addingTimeInterval(86_400), calendars: nil)
-        var sources: [String: EKEvent] = [:]
-        // Cancelled events and invitations you declined are still in the calendar, but nothing you're going to.
-        let attending = store.events(matching: predicate).filter { (event: EKEvent) -> Bool in
-            event.status != .canceled && event.attendees?.first(where: \.isCurrentUser)?.participantStatus != .declined
+        var choice = CalendarChoice<EKEvent>(now: now)
+        for event in store.events(matching: predicate) {
+            guard event.status != .canceled, event.attendees?.first(where: \.isCurrentUser)?.participantStatus != .declined else { continue }
+            choice.consider(event, start: event.startDate ?? now, end: event.endDate ?? now, allDay: event.isAllDay)
         }
-        let events = attending.map { (event: EKEvent) -> NextEvent.Candidate in
-            let id = event.eventIdentifier ?? UUID().uuidString, start = event.startDate ?? now
-            sources["\(id)@\(start.timeIntervalSinceReferenceDate)"] = event
-            return (id: id, title: event.title ?? String(localized: "Event"), start: start, end: event.endDate ?? now, allDay: event.isAllDay, meetingURL: nil)
+        // Only read titles, identifiers and potentially long notes for the selected events.
+        func linked(_ event: EKEvent) -> NextEvent {
+            NextEvent(id: event.eventIdentifier ?? UUID().uuidString, title: event.title ?? String(localized: "Event"),
+                      start: event.startDate ?? now, end: event.endDate ?? now,
+                      meetingURL: MeetingLink.find(url: event.url, location: event.location, notes: event.notes))
         }
-        // Only an event that's shown or announced is searched for a call link: there can be many, with long notes.
-        func linked(_ event: NextEvent?) -> NextEvent? {
-            guard var event, let source = sources["\(event.id)@\(event.start.timeIntervalSinceReferenceDate)"] else { return event }
-            event.meetingURL = MeetingLink.find(url: source.url, location: source.location, notes: source.notes)
-            return event
-        }
-        let pick = linked(NextEvent.pick(from: events, now: now))
-        // Back to back, or one inside a longer block: the meeting coming up is announced while the other is under way.
-        let coming = NextEvent.upcoming(from: events, now: now)
-        let soon = coming?.occurrenceKey == pick?.occurrenceKey ? pick : linked(coming)
+        let pick = choice.shown.map(linked)
+        let soon = choice.upcoming === choice.shown ? pick : choice.upcoming.map(linked)
         if pick != next { next = pick }
         announceIfSoon(soon, at: now)
         let wait = NextEvent.nextLook(after: pick, upcoming: soon, now: now)

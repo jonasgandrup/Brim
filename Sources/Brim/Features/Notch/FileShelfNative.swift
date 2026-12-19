@@ -142,10 +142,11 @@ final class ShelfCollectionView: NSCollectionView {
         let menu = NSMenu()
         // The items below say themselves whether they apply; NSMenu would otherwise enable every one it can reach.
         menu.autoenablesItems = false
-        let ready = !(shelf?.availableSelection.isEmpty ?? true) && shelf?.compressing != true
-        let images = shelf?.actions.selectionHasImages == true
+        let selection = shelf?.availableSelection ?? []
+        let ready = !selection.isEmpty && shelf?.compressing != true
+        let images = selection.contains(where: ShelfImageTools.isImage)
         let items: [(String, Selector, Bool)] = [
-            (String(localized: "AirDrop…"), #selector(airDropFiles), shelf?.actions.canAirDrop == true),
+            (String(localized: "AirDrop…"), #selector(airDropFiles), shelf?.actions.canAirDrop(selection) == true),
             (String(localized: "Compress…"), #selector(compressFiles), true), (String(localized: "Copy Files"), #selector(copyFiles), true),
             (String(localized: "Copy Path"), #selector(copyPathFiles), true), (String(localized: "Copy to Folder…"), #selector(copyToFolderFiles), true),
             (String(localized: "Rename…"), #selector(renameFile), true), (String(localized: "Convert to PNG"), #selector(toPNG), images),
