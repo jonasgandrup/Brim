@@ -56,6 +56,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         // The global shortcuts and status menu work while another app is active.
         // Edit and window commands first matter when Brim takes focus, including
         // a nonactivating island text field that becomes key without activation.
+        model.prepareWindowCommands = { [weak self] in self?.installApplicationMenu() }
         if NSApp.isActive || NSApp.keyWindow != nil {
             installApplicationMenu()
         } else {
@@ -143,13 +144,15 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             button.attributedTitle = title; button.imagePosition = .imageLeft; item.length = NSStatusItem.variableLength
         }
     }
-    @objc private func needsApplicationMenu(_ notification: Notification) {
+    @objc private func needsApplicationMenu(_ notification: Notification) { installApplicationMenu() }
+
+    private func installApplicationMenu() {
+        guard model.prepareWindowCommands != nil else { return }
+        model.prepareWindowCommands = nil
         let center = NotificationCenter.default
         center.removeObserver(self, name: NSApplication.willBecomeActiveNotification, object: nil)
         center.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
         installApplicationMenu()
-    }
-    private func installApplicationMenu() {
         let main = NSMenu()
         let application = NSMenu()
         let root = NSMenuItem(title: "Brim", action: nil, keyEquivalent: "")
@@ -246,6 +249,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func openTransfers() { model.notch.openTransfersFromMenu() }
     @objc private func openClipboard() { model.notch.openClipboardFromMenu() }
     @objc private func openAbout() {
+        installApplicationMenu()
         NSApp.activate()
         NSApp.orderFrontStandardAboutPanel(nil)
     }

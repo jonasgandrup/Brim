@@ -109,6 +109,8 @@ final class BrimAppModel {
     /// An Island sub-page, or nil for the page itself.
     var islandSection: IslandSection?
     let login = LoginItem()
+    // A window can be shown before AppKit grants the activation request.
+    @ObservationIgnored var prepareWindowCommands: (() -> Void)?
     private(set) var settingsWindow: BrimSettingsWindow?
     private(set) var scaleWindow: NSWindow?
     @ObservationIgnored private var activationObserver: NSObjectProtocol?
@@ -243,6 +245,7 @@ final class BrimAppModel {
             if self.page.showsPermissions { permissions.refresh() }
         }
         if settingsWindow == nil {
+            prepareWindowCommands?()
             let window = BrimSettingsWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 690), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
             window.title = String(localized: "Brim Settings"); window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
             window.minSize = NSSize(width: 820, height: 600); window.isReleasedWhenClosed = false
@@ -265,6 +268,7 @@ final class BrimAppModel {
     func openScale() {
         guard preferences.scaleEnabled else { return }
         if scaleWindow == nil {
+            prepareWindowCommands?()
             let window = ScaleWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 680), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
             window.weighing = scale
             window.title = String(localized: "Trackpad Scale"); window.isReleasedWhenClosed = false

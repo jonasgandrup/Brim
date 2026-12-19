@@ -186,7 +186,8 @@ extension BrimAppModel {
         // A background launch can postpone window commands, but Settings
         // must already have the standard key equivalents on first activation.
         let keys = NSApp.mainMenu?.items.flatMap { $0.submenu?.items.map(\.keyEquivalent) ?? [] } ?? []
-        let hasCommands = [",", "q", "z", "x", "c", "v", "a", "m", "w"].allSatisfy(keys.contains)
+        let missingCommands = [",", "q", "z", "x", "c", "v", "a", "m", "w"].filter { !keys.contains($0) }
+        if !missingCommands.isEmpty { print("Missing window commands", missingCommands) }
         let pageBeforeClose = page
         let priorWindow = settingsWindow
         priorWindow?.close()
@@ -202,7 +203,7 @@ extension BrimAppModel {
             "settingsHostReused": reused, "settingsHostReleased": released, "settingsReopened": reopened,
             "menuBarIconVisible": statusBar?.isVisible ?? false,
             "menuBarFrame": [statusFrame.minX, statusFrame.minY, statusFrame.width, statusFrame.height],
-            "applicationMenuCommands": hasCommands,
+            "applicationMenuCommands": missingCommands.isEmpty,
             "menuEntries": initialMenu, "menuImagesOnOpen": statusBar?.verifyMenuImages() ?? false,
             "islandPanelFrame": [islandFrame.minX, islandFrame.minY, islandFrame.width, islandFrame.height],
             "islandExpectedPanelSize": [notch.layout.expandedSize.width, notch.layout.expandedSize.height],
