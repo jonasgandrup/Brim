@@ -9,3 +9,5 @@ DerivedData/
 /dist/
 
 /.sense-signing/
+
+__pycache__/

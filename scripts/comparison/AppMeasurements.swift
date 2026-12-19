@@ -64,6 +64,12 @@ import AppKit
         }
         try await idle("background", model: model, settle: .seconds(4))
         try await idle("settled", model: model, settle: .zero)
+        if CommandLine.arguments.contains("--lid-only") {
+            precondition(model.lid.angle != nil && model.permissions.screenRecording &&
+                         !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+                         "Lid Fold must be running at the normal sampling rate")
+            return
+        }
         let first = await showSettings(model)
         try await Task.sleep(for: .seconds(1))
         model.settingsWindow?.close()

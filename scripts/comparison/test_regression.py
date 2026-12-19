@@ -1,0 +1,29 @@
+import unittest
+from regression import LIMITS, evaluate
+
+
+class ComparisonTests(unittest.TestCase):
+    def results(self, metric, before, after):
+        # Supply all metrics for this mode, changing just the one under test.
+        mode, key = metric
+        row = {name: 0.0 for group, name in LIMITS if group == mode}
+        return evaluate({mode: {label: [{**row, key: x} for x in values]
+                                 for label, values in [("before", before), ("after", after)]}})
+
+    def test_idle_noise(self):
+        _, flags = self.results(("idle", "settled_cpu_pct"), [0, 0], [0.01, 0.03])
+        self.assertEqual(flags, [])
+
+    def test_relative_tolerance(self):
+        _, flags = self.results(("startup-only", "background_ready_ms"), [400], [430])
+        self.assertEqual(flags, [])
+
+    def test_memory_growth_with_outlier(self):
+        metric = ("idle", "settled_with_helpers_MiB")
+        summary, flags = self.results(metric, [16, 16, 100], [21, 21, 21])
+        self.assertEqual(flags, ["/".join(metric)])
+        self.assertEqual(summary[flags[0]], [16, 21])
+
+
+if __name__ == "__main__":
+    unittest.main()

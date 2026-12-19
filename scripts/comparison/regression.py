@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Alternate two release builds on a quiet Mac, checking absolute and relative changes."""
+import argparse
+import json
+from pathlib import Path
+import platform
+import runpy
+import statistics
+import subprocess
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+# A flag requires exceeding BOTH tolerances. The absolute allowance keeps
+# differences around the CPU measurement floor from becoming noisy ratios.
+LIMITS = {
+    ("startup-only", "background_ready_ms"): (0.15, 25),
+    ("island-first", "island_first_ms"): (0.20, 10),
+    ("hover-first", "hover_first_ms"): (0.15, 25),
+    ("suite", "suite_cpu"): (0.15, 50),
+    ("idle", "settled_cpu_pct"): (0.25, 0.1),
+    ("idle", "settled_with_helpers_MiB"): (0.10, 3),
+    ("idle", "after_close_with_helpers_MiB"): (0.10, 4),
+    ("idle", "first_settings_ms"): (0.20, 30),
+    ("idle", "reopen_settings_ms"): (0.25, 12),
+    ("idle", "later_settings_ms"): (0.25, 15),
+    ("lid-only", "settled_cpu_pct"): (0.30, 0.2),
+}
+
+
+def evaluate(records):
+    failures = []
+    summary = {}
+    for (mode, key), (relative, absolute) in LIMITS.items():
+        if mode not in records:
+            continue
+        before, after = [statistics.median(r[key] for r in records[mode][label])
+                         for label in ("before", "after")]
+        metric = mode + "/" + key
+        summary[metric] = [before, after]
+        if after - before > max(absolute, relative * before):
+            failures.append(metric)
+    return summary, failures
+
+
+def measure(apps, rounds, lid, output):
+    compare = runpy.run_path(str(HERE / "compare-mac.py"))
+    profile = runpy.run_path(str(HERE.parent / "profile-brim.py"))
+
+    def observe(pid, phase, row):
+        _, processes = profile["sample"](pid)
+        footprints = [profile["footprint"](child) for child in processes]
+        if None in footprints:
+            raise RuntimeError("A process disappeared during memory sampling. Repeat on a quiet desktop.")
+        row[phase + "_with_helpers_MiB"] = sum(footprints)
+        row[phase + "_helpers"] = len(processes) - 1
+
+    checks = {}
+    for executable in apps.values():
+        subprocess.run(["codesign", "--verify", "--strict", executable.parents[2]], check=True)
+        compare["launch"](executable, checks)
+    records = {}
+    modes = ["suite", "startup-only", "island-first", "hover-first", "idle"]
+    if lid:
+        modes.append("lid-only")
+    for mode in modes:
+        records[mode] = {label: [] for label in apps}
+        # Short interactive paths need more repetitions than the long
+        # idle windows. Always balance the order within each mode.
+        repeats = rounds if mode in ("idle", "lid-only") else max(6, rounds)
+        for index in range(repeats):
+            for label in (list(apps) if index % 2 == 0 else reversed(list(apps))):
+                if mode == "suite":
+                    row = compare["launch"](apps[label], checks)
+                    if set(row) != set(checks) | {"settings_ready", "suite_cpu", "suite_wall", "peak_RSS_MiB"}:
+                        raise RuntimeError("Different release workloads")
+                else:
+                    row = compare["background"](apps[label], mode, observe=observe)
+                records[mode][label].append(row)
+                print(mode, index + 1, label, json.dumps(row), flush=True)
+                output.write_text(json.dumps(records, indent=2) + "\n")
+    return evaluate(records)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base", default="6614fd540579be5788b322b034bc3264c546cc35")
+    parser.add_argument("--rounds", type=int, default=4)
+    parser.add_argument("--lid", action="store_true", help="also measure Lid Fold on a compatible laptop")
+    parser.add_argument("--output", type=Path, default=REPO / "dist/performance.json")
+    args = parser.parse_args()
+    if platform.system() != "Darwin" or args.rounds < 2 or args.rounds % 2:
+        parser.error("Use a Mac and an even number of rounds (at least two)")
+    args.output.parent.mkdir(exist_ok=True, parents=True)
+    compare = runpy.run_path(str(HERE / "compare-mac.py"))
+    with tempfile.TemporaryDirectory() as temp:
+        apps = {}
+        for label, ref in [("before", args.base), ("after", "HEAD")]:
+            sha = subprocess.check_output(["git", "rev-parse", "--verify", ref + "^{commit}"],
+                                          cwd=REPO, text=True).strip()
+            apps[label] = compare["build"](Path(temp) / label, sha, isolated=True)
+        summary, failures = measure(apps, args.rounds, args.lid, args.output)
+        print(json.dumps(summary, indent=2))
+        if failures:
+            raise SystemExit("Check regressions in " + ", ".join(failures))
+
+
+if __name__ == "__main__":
+    main()

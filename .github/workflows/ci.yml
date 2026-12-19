@@ -13,6 +13,8 @@ jobs:
         run: swift --version
       - name: Test
         run: ./test.sh
+      - name: Performance comparison tests
+        run: python3 scripts/comparison/test_regression.py
       - name: Core benchmarks
         run: scripts/benchmark.sh
       - name: Release build
@@ -39,3 +41,19 @@ jobs:
       - run: swift --version
       - name: Alternate original and optimized release apps
         run: python3 scripts/comparison/compare-mac.py
+  performance-regression:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check paired release medians against the idle optimization baseline
+        run: python3 scripts/comparison/regression.py --rounds 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: performance-samples
+          path: dist/performance.json

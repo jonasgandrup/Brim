@@ -22,7 +22,7 @@ def replace(path, anchor, replacement):
     path.write_text(text.replace(anchor, replacement))
 
 
-def prepare(root, ref):
+def prepare(root, ref, *, isolated=False):
     root.mkdir()
     archive = subprocess.check_output(["git", "archive", "--format=tar", ref], cwd=REPO)
     subprocess.run(["tar", "-xf", "-"], cwd=root, input=archive, check=True)
@@ -33,6 +33,11 @@ def prepare(root, ref):
         model.preferences.showOnExternal = true
         model.preferences.level = .everything
         statusBar = StatusBarController(model: model)""")
+    if isolated:
+        replace(source / "App/AppEnvironment.swift", 'static let smokeSuite = "dk.jonasgandrup.Sense.SmokeTest"',
+                'static let smokeSuite = "dk.jonasgandrup.Sense.Performance"')
+        anchor = "        model.preferences.level = .everything"
+        replace(entry, anchor, anchor + '\n        model.preferences.lidEffectEnabled = CommandLine.arguments.contains("--lid-only")')
     # A separate launch stops before the smoke flag opens Settings. The
     # standard comparison below retains its original startup and workloads.
     anchor = "        if let page = AppEnvironment.reopensSettingsPage"
@@ -65,9 +70,9 @@ def prepare(root, ref):
                 "\nswift build -Xswiftc -DORIGINAL_BRIM --disable-sandbox --build-system native --cache-path")
 
 
-def build(root, ref):
+def build(root, ref, *, isolated=False):
     print("Building", ref, flush=True)
-    prepare(root, ref)
+    prepare(root, ref, isolated=isolated)
     env = dict(os.environ, BRIM_SIGN_IDENTITY="-")
     subprocess.run(["./build.sh", "release"], cwd=root, env=env, check=True)
     return root / "dist/Brim.app/Contents/MacOS/Brim"
@@ -105,11 +110,12 @@ def resident_memory(pid):
     return parent / 1024, children / 1024
 
 
-def background(executable, mode="idle"):
+def background(executable, mode="idle", *, observe=None):
     command = [executable, "--smoke-test", "--measure-background"]
     if mode != "idle":
         command.append("--" + mode)
     row = {}
+    extra = {}
     start = time.perf_counter()
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as proc:
         for line in proc.stdout:
@@ -125,6 +131,8 @@ def background(executable, mode="idle"):
                 _, phase, cpu, seconds = line.split()
                 row[phase + "_cpu_pct"] = float(cpu) * 100 / float(seconds)
                 row[phase + "_seconds"] = float(seconds)
+                if observe:
+                    observe(proc.pid, phase, extra)
                 rss, children = resident_memory(proc.pid)
                 row[phase + "_rss_MiB"] = rss
                 row[phase + "_children_MiB"] = children
@@ -134,10 +142,10 @@ def background(executable, mode="idle"):
                 row["reopen_settings_ms"] = float(reopen)
                 row["later_settings_ms"] = float(cold)
                 row["expand_ms"] = float(expand)
-        expected = {"startup-only": 1, "island-first": 2, "hover-first": 3, "idle": 17}[mode]
+        expected = {"startup-only": 1, "island-first": 2, "hover-first": 3, "lid-only": 9, "idle": 17}[mode]
         if proc.wait() or "background_ready_ms" not in row or len(row) != expected:
             raise RuntimeError(f"Incomplete background run of {executable}")
-    return row
+    return {**row, **extra}
 
 
 def compare_background(apps):
