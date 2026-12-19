@@ -15,6 +15,13 @@ with tempfile.TemporaryDirectory() as t:
         mark('Features/Notch/NotchController.swift',anchor,tag)
     for anchor,tag in [('hasContent = true','mount'),('let hosting = IslandHostingView(rootView: content())','init'),('panel.contentView = hosting','attach'),('hosting.layoutSubtreeIfNeeded()','closed')]:
         mark('Features/Notch/IslandWindowHost.swift',anchor,tag)
+    for anchor,tag in [('let picker = AVRoutePickerView()', 'picker'),('picker.setAccessibilityLabel("AirPlay")','colors')]:
+        mark("Features/Notch/MediaPlayerControls.swift",anchor,tag)
+    for anchor,tag in [('item = NSStatusBar.system.statusItem(withLength: 28)','statusItem'),('item.isVisible = true','autoSave'),('button.setAccessibilityLabel("Brim")','button'),('item.menu = menu','menu'),('rebuildMenu(forDisplay: false)','rebuildMenu'),('        installApplicationMenu()','installMenu')]:
+        mark('App/StatusBarController.swift',anchor,tag)
+    mark(entry,'        let application = NSApplication.shared','app')
+    mark(entry,'        application.delegate = delegate','delegateSet')
+    mark(entry,'        ready = true; follow(waitingLinks); waitingLinks = []','links')
     f='AppMeasurements.swift'
     for anchor,tag in [('signal("BACKGROUND_READY")','ready'),('private static func expandIsland(_ model: BrimAppModel) -> Double {','open'),('model.notch.setExpanded(true)\n        model.notch.panel?.contentView?.layoutSubtreeIfNeeded()','layout'),('CATransaction.flush()\n        let display','display')]:
         if tag=='display':continue
