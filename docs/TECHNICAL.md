@@ -152,6 +152,12 @@ Tests/BrimTests/           Calibration, selection, persistence and input-state t
 scripts/                    Signing, packaging, translation checks and the icon renderer
 ```
 
+## Compare release apps on one Mac
+
+A manual CI run also starts `compare-on-one-mac`. Run `python3 scripts/comparison/compare-mac.py` from a full checkout to reproduce it on a Mac with a desktop session. Close other copies of Brim first. The script builds ad hoc signed temporary copies of the original 520da36, the first optimized branch eb555ac and the current commit. The original gets the explicit accessibility slider setter from 39c6a92 because Swift 6.3.3 crashes compiling the old spelling. All three builds run the same measurement code inside the app with smoke preferences and the island enabled on the test display. The harness and temporary builds stay outside shipping sources.
+
+After a warm-up per version the script runs all six launch orders. Each action gets one warm-up and nine timed repetitions per launch. The output shows medians across the six per-launch medians. Startup runs from spawning the process through the first Settings display request. Layout forces AppKit layout without waiting for animations. The suite includes startup, a fixed half-second settling delay, synthetic data and temporary file creation, all repeated actions and shutdown. Process CPU and peak resident memory come from macOS wait4. The mix deliberately stresses large shelves, so the aggregate ratio depends on the workload. Check individual tasks and raw BRIM_RUN lines for variation. This does not measure typical daily usage or battery life.
+
 ## Verify locally
 
 ```sh

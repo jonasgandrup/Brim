@@ -1,6 +1,6 @@
 import AppKit
 
-/// Compiled only in the two temporary release bundles created by compare-mac.py.
+/// Compiled only in the temporary release bundles created by compare-mac.py.
 @MainActor enum AppMeasurements {
     static func measure(_ name: String, _ work: () async throws -> Int) async rethrows {
         var samples: [UInt64] = []
@@ -153,13 +153,16 @@ import AppKit
         }
         let titles = (0..<200).map { "Proposal \($0) - Budget draft - September" }
         await measure("search_200") {
-            #if !ORIGINAL_BRIM
+            #if !ORIGINAL_BRIM && !PREVIOUS_BRIM
             let prepared = titles.map { SwitcherFilter.Text(title: $0, app: "TextEdit") }
             #endif
             var matches = 0
             for query in ["b", "bu", "bud", "budg", "budge", "budget"] {
                 #if ORIGINAL_BRIM
                 matches += titles.filter { SwitcherFilter.matches(query: query, title: $0, app: "TextEdit") }.count
+                #elseif PREVIOUS_BRIM
+                let filter = SwitcherFilter(query: query)
+                matches += titles.filter { filter.matches(title: $0, app: "TextEdit") }.count
                 #else
                 let filter = SwitcherFilter(query: query)
                 matches += prepared.filter(filter.matches).count

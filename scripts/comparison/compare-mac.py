@@ -1,4 +1,5 @@
 """Build and run instrumented release apps from committed snapshots on one Mac."""
+from itertools import permutations
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import tempfile
 import time
 
 BASE = "520da36d77314f7af36b2d936f19062835c8f564"
+PREVIOUS = "eb555ac12a79e27bcffdd5ef24ddbf424f10c2a9"
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 
@@ -40,27 +42,25 @@ def prepare(root, ref):
         if AppEnvironment.isSmokeTest {""")
     (source / "AppMeasurements.swift").write_bytes((HERE / "AppMeasurements.swift").read_bytes())
     if ref == BASE:
+        # The unmodified setter crashes Swift 6.3.3 IRGen. This is the entire
+        # compatibility change from 39c6a92, also present in both newer apps.
+        replace(source / "Features/Notch/NowPlayingPane.swift",
+                "set: seek)", "set: { value in seek(value) })")
+    if ref in (BASE, PREVIOUS):
+        flag = "ORIGINAL_BRIM" if ref == BASE else "PREVIOUS_BRIM"
         replace(root / "build.sh", "\nswift build --disable-sandbox --build-system native --cache-path",
-                "\nswift build -Xswiftc -DORIGINAL_BRIM --disable-sandbox --build-system native --cache-path")
+                f"\nswift build -Xswiftc -D{flag} --disable-sandbox --build-system native --cache-path")
 
 
 def build(root, ref):
     print("Building", ref, flush=True)
     prepare(root, ref)
     env = dict(os.environ, BRIM_SIGN_IDENTITY="-")
-    result = subprocess.run(["./build.sh", "release"], cwd=root, env=env)
-    if result.returncode and ref == BASE:
-        # Xcode 26.6 can crash generating the original accessibility slider setter.
-        print("Retrying baseline with explicit slider setter from 39c6a92", flush=True)
-        replace(root / "Sources/Brim/Features/Notch/NowPlayingPane.swift",
-                "set: seek)", "set: { value in seek(value) })")
-        subprocess.run(["./build.sh", "release"], cwd=root, env=env, check=True)
-    else:
-        result.check_returncode()
+    subprocess.run(["./build.sh", "release"], cwd=root, env=env, check=True)
     return root / "dist/Brim.app/Contents/MacOS/Brim"
 
 
-def launch(executable):
+def launch(executable, checks):
     start = time.perf_counter()
     with subprocess.Popen([executable, "--smoke-test"], stdout=subprocess.PIPE, text=True) as proc:
         rows = {}
@@ -84,25 +84,29 @@ def launch(executable):
 
 def compare():
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
-    print(platform.platform(), platform.machine(), BASE, head, flush=True)
+    print(platform.platform(), platform.machine(), BASE, PREVIOUS, head, flush=True)
+    checks = {}
     with tempfile.TemporaryDirectory() as temp:
         apps = {"original": build(Path(temp) / "original", BASE),
+                "previous": build(Path(temp) / "previous", PREVIOUS),
                 "optimized": build(Path(temp) / "optimized", head)}
         results = {label: [] for label in apps}
-        for pair in range(7):
-            order = list(apps) if pair % 2 == 0 else list(reversed(apps))
+        # Prime each bundle once. Every version then runs first, second and last twice.
+        for executable in apps.values():
+            launch(executable, checks)
+        for group, order in enumerate(permutations(apps), 1):
             for label in order:
-                row = launch(apps[label])
-                if pair:
-                    results[label].append(row)
-                    print("BRIM_RUN", pair, label, json.dumps(row, sort_keys=True), flush=True)
-    print("Median milliseconds except peak_RSS_MiB. Ratio equals original / optimized.")
+                row = launch(apps[label], checks)
+                if set(row) != set(checks) | {"settings_ready", "suite_cpu", "suite_wall", "peak_RSS_MiB"}:
+                    raise RuntimeError(f"Different workloads for {label}")
+                results[label].append(row)
+                print("BRIM_RUN", group, label, json.dumps(row, sort_keys=True), flush=True)
+    print("Medians in ms except peak_RSS_MiB. Original, previous, optimized, original / optimized.")
     for name in results["original"][0]:
-        before, after = [statistics.median(r[name] for r in results[label]) for label in apps]
-        print(f"BRIM_RESULT {name} {before:.5f} {after:.5f} {before / after:.3f}")
+        before, prior, after = [statistics.median(r[name] for r in results[label]) for label in apps]
+        print(f"BRIM_RESULT {name} {before:.5f} {prior:.5f} {after:.5f} {before / after:.3f}")
 
 
-checks = {}
 if __name__ == "__main__":
     if platform.system() != "Darwin":
         raise SystemExit("Run the app comparison on a Mac.")
