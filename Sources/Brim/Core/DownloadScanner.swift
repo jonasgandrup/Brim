@@ -49,7 +49,7 @@ actor DownloadScanner {
             }
             return snapshot(finished: [])
         }
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return nil }
+        guard let names = Self.listNames(in: directory, estimate: known?.count ?? 0) else { return nil }
         let current = Set(names)
         let partials = TransferScan.partials(in: names)
         active.removeAll(keepingCapacity: true)
@@ -94,6 +94,29 @@ actor DownloadScanner {
         let removed = known?.subtracting(current) ?? []
         known = current
         return snapshot(finished: finished, removed: removed)
+    }
+
+    /// Only names are needed for reconciliation. Avoid Foundation's per-entry
+    /// path conversion for ordinary filenames. Never publish a partial listing.
+    private static func listNames(in directory: URL, estimate: Int) -> [String]? {
+        let path = directory.path
+        guard let stream = opendir(path) else { return nil }
+        defer { closedir(stream) }
+        var names: [String] = []
+        names.reserveCapacity(estimate)
+        while !Task.isCancelled {
+            errno = 0
+            guard let entry = readdir(stream) else { return errno == 0 ? names : nil }
+            let name = withUnsafeBytes(of: &entry.pointee.d_name) { bytes in
+                String(validatingCString: bytes.baseAddress!.assumingMemoryBound(to: CChar.self))
+            }
+            guard let name else {
+                // Use the platform's filename conversion for non-UTF-8 volumes.
+                return try? FileManager.default.contentsOfDirectory(atPath: path)
+            }
+            if name != "." && name != ".." { names.append(name) }
+        }
+        return nil
     }
 
     private func snapshot(finished: [TransferActivity], removed: Set<String> = []) -> Result {

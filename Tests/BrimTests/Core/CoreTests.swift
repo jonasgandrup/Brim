@@ -180,3 +180,26 @@ import Testing
     let found = TransferScan.partials(in: names)
     #expect(found.map(\.final) == ["📦.ZIP", "ø", "a.b", "c"])
 }
+
+@Test func downloadListingPreservesUnicodeAndLongNamesAcrossRefreshes() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let names = ["Århus-🍎", "Cafe\u{301}", "東京", String(repeating: "a", count: 230)]
+    for name in names + [".hidden"] {
+        try Data([1]).write(to: directory.appendingPathComponent(name + ".part"))
+    }
+    let scanner = DownloadScanner(directory: directory)
+    let fd = await scanner.openDirectory()
+    defer { if fd >= 0 { close(fd) } }
+    let first = try #require(await scanner.read(listDirectory: true))
+    #expect(Set(first.running.map(\.name)) == Set(names))
+    for name in names {
+        try FileManager.default.moveItem(at: directory.appendingPathComponent(name + ".part"),
+                                         to: directory.appendingPathComponent(name))
+    }
+    let next = try #require(await scanner.read(listDirectory: true))
+    #expect(next.running.isEmpty)
+    #expect(Set(next.finished.map(\.name)) == Set(names))
+    #expect(next.removed == Set(names.map { $0 + ".part" }))
+}
