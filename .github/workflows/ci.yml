@@ -19,3 +19,11 @@ jobs:
         run: ./build.sh release
       - name: Danish translations
         run: scripts/check-localization.sh
+      - name: Render Brim on the cloud Mac
+        if: github.event_name == 'workflow_dispatch'
+        timeout-minutes: 5
+        run: |
+          BRIM_SIGN_IDENTITY=- ./build.sh debug
+          export BRIM_SMOKE_OUTPUT="$(mktemp -d "$RUNNER_TEMP/brim-smoke.XXXXXX")"
+          dist/Brim.app/Contents/MacOS/Brim --smoke-test
+          python3 scripts/check-smoke.py "$BRIM_SMOKE_OUTPUT"

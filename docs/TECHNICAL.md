@@ -47,7 +47,7 @@ Each Downloads watch owns a `DownloadScanner` actor. It lists the folder on star
 
 On Linux with Swift 6.2 or newer, run `swift test` and `swift test -c release`. The Linux package builds only `Sources/Brim/Core` and the matching tests. These exercise the same Swift code the Mac app uses for island state, pointer geometry, window matching, media messages, calendar selection, shelf references and Downloads reconciliation. An echo process exercises concurrent media requests and restarts through real pipes without accessing a media session. Synthetic display frames include negative origins, detached bubbles and displays without a notch. Linux opens test directories read-only and has no macOS quarantine metadata. On a Mac, `./test.sh` includes the core tests in the full app suite.
 
-Run `scripts/benchmark.sh` on either platform to compile with optimization and report the median of 21 samples after a warm-up. It uses synthetic helper messages, ambiguous preview candidates, calendar events and temporary files. Message framing and decoding through JSON are timed separately. Shelf timings include file checks and deduplication but exclude creating macOS bookmarks. Each workload checks the result. Compare revisions on the same host. The timings have no pass threshold and exclude macOS rendering, permissions, actual captures and battery use.
+Run `scripts/benchmark.sh` on either platform to compile with optimization and report the median of 21 samples after a warm-up. It uses synthetic helper messages, window ordering, search and preview workloads, calendar events and temporary files. Message framing and decoding through JSON are timed separately. Shelf timings include file checks and deduplication but exclude creating macOS bookmarks. Each workload checks the result. Compare revisions on the same host. The timings have no pass threshold and exclude macOS rendering, permissions, actual captures and battery use.
 
 ### Measuring performance on a Mac
 
@@ -159,6 +159,8 @@ scripts/                    Signing, packaging, translation checks and the icon 
 ./build.sh debug
 BRIM_SMOKE_OUTPUT="$PWD/dist/smoke" dist/Brim.app/Contents/MacOS/Brim --smoke-test
 ```
+
+Manually starting CI on GitHub Actions also runs the debug app on the hosted Mac. The final step runs `scripts/check-smoke.py` against a fresh output directory. It checks settings previews in both appearances, island and shelf previews, and the reported interactions. Only the results go into the log. The captures stay on the temporary runner.
 
 The smoke test opens and renders all six settings sections in both appearances and the scale, captures the idle/active and expanded island plus empty/populated file shelves, checks prompt pointer-exit closure, and exercises rapid direction changes without resizing the panel, writes PNG previews (using the same content without the scrolling wrapper, since AppKit omits scroll layers from bitmap capture) and a JSON capability report, then exits. Native island screenshots use ScreenCaptureKit’s current-process content API, which only exposes capturable windows without requesting Screen Recording permission; other previews use AppKit rendering. It uses a separate preferences suite and does not ask for permissions or intentionally lock the computer. It does not prove private-permission flows, hardware readings, media control, secure lock behavior, or window activation on your Mac. Those require the manual checks below.
 
