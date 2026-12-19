@@ -33,34 +33,6 @@ enum AXWindowNumber {
     }
 }
 
-enum ThumbnailMatch {
-    struct Candidate: Equatable { let windowID: CGWindowID; let pid: pid_t; let title: String?; let frame: CGRect }
-    /// Exact window number first. Otherwise the same app's window with the closest bounds, preferring a
-    /// matching title, and only when it's clearly the one (within a few points, and no tie).
-    static func pick(windowID: CGWindowID?, pid: pid_t, title: String, frame: CGRect, from candidates: [Candidate]) -> CGWindowID? {
-        if let windowID, candidates.contains(where: { $0.windowID == windowID }) { return windowID }
-        func distance(_ other: CGRect) -> CGFloat {
-            abs(other.minX - frame.minX) + abs(other.minY - frame.minY) + abs(other.width - frame.width) + abs(other.height - frame.height)
-        }
-        let close = candidates.filter { $0.pid == pid && distance($0.frame) < 12 }
-        let titled = close.filter { $0.title == title }
-        let pool = titled.isEmpty ? close : titled
-        let ranked = pool.sorted { distance($0.frame) < distance($1.frame) }
-        guard let best = ranked.first else { return nil }
-        if ranked.count > 1, distance(ranked[1].frame) - distance(best.frame) < 1 { return nil }
-        return best.windowID
-    }
-}
-
-enum SwitcherFilter {
-    /// Matches each word of the query against the window title or app name, ignoring case and accents.
-    static func matches(query: String, title: String, app: String) -> Bool {
-        let words = query.split(separator: " ").map(String.init)
-        let haystack = (title + " " + app)
-        return words.allSatisfy { haystack.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
-    }
-}
-
 enum SwitcherSelection {
     static func next(_ current: Int, count: Int, backwards: Bool) -> Int {
         guard count > 0 else { return 0 }
@@ -186,12 +158,16 @@ final class SwitcherKeyTap: @unchecked Sendable {
 
 @MainActor @Observable
 final class WindowSwitcher {
-    var windows: [SwitcherWindow] = []
+    var windows: [SwitcherWindow] = [] { didSet { filterWindows() } }
     /// Type-to-search: `/` or F while the switcher is open. The modifier can then be released.
-    private(set) var query = ""
+    private(set) var query = "" { didSet { filterWindows() } }
     private(set) var searching = false { didSet { syncKeyTap() } }
-    var shown: [SwitcherWindow] {
-        query.isEmpty ? windows : windows.filter { SwitcherFilter.matches(query: query, title: $0.title, app: $0.app.localizedName ?? "") }
+    // Selection moves and thumbnail arrivals can redraw the panel without changing the search.
+    private(set) var shown: [SwitcherWindow] = []
+    private func filterWindows() {
+        guard !query.isEmpty else { shown = windows; return }
+        let filter = SwitcherFilter(query: query)
+        shown = windows.filter { filter.matches(title: $0.title, app: $0.app.localizedName ?? "") }
     }
     var onVisibilityChanged: (Bool) -> Void = { _ in }
     var selected = 0
@@ -394,10 +370,12 @@ final class WindowSwitcher {
     nonisolated private static func scan(pids: [pid_t], includeMinimized: Bool) -> [RawWindow] {
         var result: [RawWindow] = []
         for pid in pids {
+            guard !Task.isCancelled else { return [] }
             let application = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(application, 0.06)
             guard let elements = attribute(application, kAXWindowsAttribute) as? [AXUIElement] else { continue }
             for element in elements {
+                guard !Task.isCancelled else { return [] }
                 let subrole = attribute(element, kAXSubroleAttribute) as? String
                 guard subrole == kAXStandardWindowSubrole || subrole == kAXDialogSubrole else { continue }
                 let minimized = attribute(element, kAXMinimizedAttribute) as? Bool ?? false
@@ -416,13 +394,19 @@ final class WindowSwitcher {
         }
         return result
     }
+    /// Stay off the main actor while inheriting cancellation from the presentation.
+    @concurrent private static func readWindows(pids: [pid_t], includeMinimized: Bool) async -> ([RawWindow], [CGWindowID: Int]) {
+        let raw = scan(pids: pids, includeMinimized: includeMinimized)
+        return (raw, Task.isCancelled ? [:] : SwitcherOrder.currentStack())
+    }
     private func enumerate() async -> [SwitcherWindow] {
         let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
             .sorted { Self.rank($0.processIdentifier, frontmost: frontmost, recent: recentApps) < Self.rank($1.processIdentifier, frontmost: frontmost, recent: recentApps) }
         let pids = apps.map(\.processIdentifier)
         let includeMinimized = preferences?.includeMinimized != false
-        let (raw, stack) = await Task.detached(priority: .userInitiated) { (Self.scan(pids: pids, includeMinimized: includeMinimized), SwitcherOrder.currentStack()) }.value
+        let (raw, stack) = await Self.readWindows(pids: pids, includeMinimized: includeMinimized)
+        guard !Task.isCancelled else { return [] }
         let byPID = Dictionary(apps.map { ($0.processIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
         let ranks = raw.map { Self.rank($0.pid, frontmost: frontmost, recent: recentApps) }
         return SwitcherOrder.positions(windowIDs: raw.map(\.windowID), appRanks: ranks, stack: stack).compactMap { position in
@@ -470,7 +454,7 @@ final class WindowSwitcher {
         panel.setFrame(NSRect(x: panel.frame.midX - size.width / 2, y: panel.frame.midY - size.height / 2, width: size.width, height: size.height), display: true)
     }
     private func loadThumbnails() async {
-        guard hasScreenAccess() else { return }
+        guard !Task.isCancelled, visible, hasScreenAccess() else { return }
         let content: SCShareableContent
         do { content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false) }
         catch {
@@ -478,16 +462,20 @@ final class WindowSwitcher {
             return
         }
         guard !Task.isCancelled, visible else { return }
-        let candidates = content.windows.map {
+        let byID = Dictionary(content.windows.lazy.map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first })
+        // A window number usually resolves directly, without reading any titles or frames.
+        lazy var fallback = Dictionary(grouping: content.windows.map {
             ThumbnailMatch.Candidate(windowID: $0.windowID, pid: $0.owningApplication?.processID ?? 0, title: $0.title, frame: $0.frame)
-        }
-        let byID = Dictionary(content.windows.map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first })
+        }, by: \.pid)
         // The selected window and its neighbours first, then the rest, four at a time.
         let order = windows.indices.sorted { abs($0 - selected) < abs($1 - selected) }
         let jobs: [(SwitcherWindow, SCWindow)] = order.compactMap { index in
             let window = windows[index]
-            guard !window.minimized,
-                  let id = ThumbnailMatch.pick(windowID: window.windowID, pid: window.app.processIdentifier, title: window.title, frame: window.frame, from: candidates),
+            guard !window.minimized else { return nil }
+            if let id = window.windowID, let captured = byID[id] { return (window, captured) }
+            let pid = window.app.processIdentifier
+            guard let candidates = fallback[pid],
+                  let id = ThumbnailMatch.pick(windowID: nil, pid: pid, title: window.title, frame: window.frame, from: candidates),
                   let captured = byID[id] else { return nil }
             return (window, captured)
         }

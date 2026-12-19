@@ -43,6 +43,12 @@ The controller delegates panel placement and visibility to `IslandWindowHost`, m
 
 Each Downloads watch owns a `DownloadScanner` actor. It lists the folder on startup and on directory events. During a download, progress ticks inspect just the tracked partial files. A missing partial triggers reconciliation immediately. Concurrent events coalesce into one pending listing. Results from a stopped or replaced watch cannot publish. Transfer IDs survive progress and completion and are unique per run, even for repeated AirDrops. The island observes the ID lists independently from byte and percentage changes.
 
+### Portable tests and benchmarks
+
+On Linux with Swift 6.2 or newer, run `swift test` and `swift test -c release`. The Linux package builds only `Sources/Brim/Core` and the matching tests. These exercise the same Swift code the Mac app uses for island state, pointer geometry, window matching, media messages and Downloads reconciliation. Synthetic display frames include negative origins, detached bubbles and displays without a notch. Linux opens test directories read-only and has no macOS quarantine metadata. On a Mac, `./test.sh` includes the core tests in the full app suite.
+
+Run `scripts/benchmark.sh` on either platform to compile with optimization and report the median of 21 samples after a warm-up. It uses synthetic helper messages, ambiguous preview candidates and temporary files. Each workload checks the result. Compare revisions on the same host. The timings have no pass threshold and exclude macOS rendering, permissions, actual captures and battery use.
+
 ### Measuring performance on a Mac
 
 Run `BRIM_PROFILE_TRANSFERS=1 ./test.sh` to compare directory and progress reads in a temporary directory with 2,000 other files and one active partial. The diagnostic reports median times for 21 warm runs of each path. The test checks equivalent results without a machine-specific time threshold.

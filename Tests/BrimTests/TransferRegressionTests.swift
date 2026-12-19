@@ -34,30 +34,6 @@ import Testing
     #expect(tracker.running.first?.id == id)
 }
 
-@Test func progressReadsOnlyTrackedFilesAndReconcilesARename() async throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let first = root.appendingPathComponent("film.part")
-    try Data([1]).write(to: first)
-    let scanner = DownloadScanner(directory: root)
-    let fd = await scanner.openDirectory()
-    try #require(fd >= 0)
-    defer { close(fd) }
-    let initial = await scanner.read(listDirectory: true)
-    try Data([1, 2, 3]).write(to: first)
-    try Data([1]).write(to: root.appendingPathComponent("other.part"))
-    let progress = await scanner.read(listDirectory: false)
-    #expect(progress?.running.count == 1 && progress?.running.first?.bytes == 3)
-    #expect(initial?.running.first?.id == progress?.running.first?.id)
-    try FileManager.default.moveItem(at: first, to: root.appendingPathComponent("film"))
-    let renamed = await scanner.read(listDirectory: false)
-    #expect(renamed?.running.map(\.name) == ["other"])
-    #expect(renamed?.finished.map(\.name) == ["film"])
-    let repeated = await scanner.read(listDirectory: true)
-    #expect(repeated?.finished.isEmpty == true)
-}
-
 /// Render the native tab strip and pane together. Include the Clear button in
 /// the measurement, especially when two visible rows turn into a scroll view.
 @Test @MainActor func transferQueueFitsAcrossHistoryAndTabConfigurations() throws {

@@ -47,10 +47,12 @@ enum IslandAvailability {
 
 enum IslandPresentation: Equatable {
     case hidden, compact, expanded
-    static func resolve(expanded: Bool, activities: CompactActivities, hasFeedback: Bool, dismissed: Bool) -> Self {
+    static func resolve(expanded: Bool, activities: @autoclosure () -> CompactActivities, hasFeedback: Bool, dismissed: Bool) -> Self {
         if expanded { return .expanded }
-        if hasFeedback || activities.primary == .drag { return .compact }
-        return !dismissed && activities.primary != nil ? .compact : .hidden
+        if hasFeedback { return .compact }
+        let primary = activities().primary
+        if primary == .drag { return .compact }
+        return !dismissed && primary != nil ? .compact : .hidden
     }
 }
 

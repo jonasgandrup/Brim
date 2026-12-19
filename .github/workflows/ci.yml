@@ -13,6 +13,8 @@ jobs:
         run: swift --version
       - name: Test
         run: ./test.sh
+      - name: Core benchmarks
+        run: scripts/benchmark.sh
       - name: Release build
         run: ./build.sh release
       - name: Danish translations

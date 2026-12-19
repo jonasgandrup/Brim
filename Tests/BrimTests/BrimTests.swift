@@ -541,13 +541,6 @@ import Observation
     #expect(Set(ToolShortcuts.Tool.allCases.map(\.keyCode)).count == ToolShortcuts.Tool.allCases.count)
 }
 
-@Test func switcherSearchMatchesEveryWordAcrossTitleAndApp() {
-    #expect(SwitcherFilter.matches(query: "", title: "Inbox", app: "Mail"))
-    #expect(SwitcherFilter.matches(query: "mail inb", title: "Inbox", app: "Mail"))
-    #expect(SwitcherFilter.matches(query: "RESUME", title: "Résumé.pdf", app: "Preview"))
-    #expect(!SwitcherFilter.matches(query: "mail budget", title: "Inbox", app: "Mail"))
-}
-
 @Test func imageToolsConvertAndStripMetadataWithoutTouchingTheOriginal() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("BrimImageTools-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -607,20 +600,6 @@ import Observation
     let weekdays = try #require(AlarmSchedule.next(time: eight, after: friday, repeat: .weekdays, calendar: calendar))
     #expect(calendar.component(.weekday, from: daily) == 7)      // Saturday
     #expect(calendar.component(.weekday, from: weekdays) == 2)   // Monday
-}
-
-@Test func partialDownloadNamesMapToTheirFinalFiles() {
-    let found = TransferScan.partials(in: ["a.zip.crdownload", "movie.mp4.download", "notes.txt", ".hidden.crdownload", "x.part", ".crdownload"])
-    #expect(found.map(\.final).sorted() == ["a.zip", "movie.mp4", "x"])
-    #expect(TransferScan.safariProgress(["DownloadEntryProgressBytesSoFar": 25, "DownloadEntryProgressTotalToLoad": 100]).fraction == 0.25)
-    #expect(TransferScan.safariProgress(["DownloadEntryProgressBytesSoFar": 25]).fraction == nil)
-    #expect(TransferScan.safariProgress([:]).bytes == nil)
-    #expect(TransferScan.quarantineAgent("0083;5f8e8f1a;sharingd;1234") == "sharingd")
-    #expect(TransferScan.quarantineAgent("junk") == nil)
-    let known = TransferActivity(kind: .download, name: "a", fraction: 0.5)
-    let unknown = TransferActivity(kind: .download, name: "b", fraction: nil)
-    #expect(TransferScan.combinedFraction([known]) == 0.5)
-    #expect(TransferScan.combinedFraction([known, unknown]) == nil)
 }
 
 @Test @MainActor func downloadsAppearWhileArrivingAndFinishOnce() async throws {
@@ -750,21 +729,6 @@ import Observation
     #expect(closing[0].y > 0)                                                  // and lower
     #expect(FoldProjection.matrix(size: size, corners: closing).m14 != 0 || FoldProjection.matrix(size: size, corners: closing).m24 != 0)
     #expect(LidFoldStyle.allCases.first == .duo)
-}
-
-@Test func switcherPreviewsMatchByWindowNumberThenByBounds() {
-    let frame = CGRect(x: 100, y: 80, width: 900, height: 600)
-    let candidates: [ThumbnailMatch.Candidate] = [
-        .init(windowID: 11, pid: 7, title: "Inbox", frame: frame),
-        .init(windowID: 12, pid: 7, title: "Other", frame: frame.offsetBy(dx: 400, dy: 0)),
-        .init(windowID: 13, pid: 8, title: "Inbox", frame: frame),
-    ]
-    #expect(ThumbnailMatch.pick(windowID: 12, pid: 7, title: "Inbox", frame: frame, from: candidates) == 12)
-    // Without a number, a differing title no longer blocks the match; bounds decide.
-    #expect(ThumbnailMatch.pick(windowID: nil, pid: 7, title: "Inbox — Mail", frame: frame.offsetBy(dx: 2, dy: 1), from: candidates) == 11)
-    // Two equally close windows of the same app are ambiguous, so no preview rather than the wrong one.
-    let twins = [ThumbnailMatch.Candidate(windowID: 1, pid: 7, title: nil, frame: frame), .init(windowID: 2, pid: 7, title: nil, frame: frame)]
-    #expect(ThumbnailMatch.pick(windowID: nil, pid: 7, title: "A", frame: frame, from: twins) == nil)
 }
 
 @Test func islandShortcutOpensAtWhatIsHappening() {

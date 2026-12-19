@@ -144,3 +144,28 @@ enum DropZone: Equatable {
         airDropAvailable && x > width / 2 ? .airDrop : .shelf
     }
 }
+
+/// One geometry decision per pointer event, shared by hit testing and sensor placement.
+/// The sensor spans the gap to a bubble, but clicks in the gap still pass through.
+struct IslandPointerRegion {
+    let frame: CGRect
+    let bubble: CGRect?
+    let radius: CGFloat
+    let roundedTop: Bool
+    var sensorFrame: CGRect { bubble.map(frame.union) ?? frame }
+
+    init(layout: IslandLayout, screen: CGRect, presentation: IslandPresentation,
+         expansion: IslandExpansion = .pane(), hasBubble: Bool = false) {
+        let expanded = presentation == .expanded
+        frame = presentation == .hidden ? layout.idleHoverFrame(on: screen)
+            : layout.frame(on: screen, expanded: expanded, expansion: expansion)
+        bubble = presentation == .compact && hasBubble ? layout.bubbleFrame(on: screen) : nil
+        radius = presentation == .hidden ? 0 : (expanded ? 34 : frame.height / 2)
+        roundedTop = presentation != .hidden && !layout.hasHardwareNotch
+    }
+
+    func contains(_ point: CGPoint) -> Bool {
+        if let bubble, IslandHitRegion.containsBubble(point, frame: bubble) { return true }
+        return IslandHitRegion.contains(point, frame: frame, radius: radius, roundedTop: roundedTop)
+    }
+}

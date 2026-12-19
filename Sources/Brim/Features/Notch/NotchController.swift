@@ -198,10 +198,11 @@ final class NotchController {
     var availability: IslandAvailability {
         IslandAvailability(locked: suspended, hiddenByUser: presentationMode, transitioning: transitioning)
     }
-    var presentation: IslandPresentation {
+    var presentation: IslandPresentation { resolvePresentation(compactActivities) }
+    private func resolvePresentation(_ current: @autoclosure () -> CompactActivities) -> IslandPresentation {
         guard availability == .ready else { return .hidden }
         if wingsAside && !expanded { return .hidden }
-        return .resolve(expanded: expanded, activities: compactActivities,
+        return .resolve(expanded: expanded, activities: current(),
                         hasFeedback: hud != nil || feedback != nil, dismissed: activitiesDismissed)
     }
     /// Feedback that's only words: pictures and accessory cards still get the full island.
@@ -397,13 +398,13 @@ final class NotchController {
         availability == .ready && (preferences?.openWhenIdle != false || mediaHiddenForItsApp || activitiesDismissed)
     }
     func containsPointer(_ point: CGPoint) -> Bool {
-        if presentation == .hidden {
-            guard idleHoverAllowed, let displayFrame else { return false }
-            return IslandHitRegion.contains(point, frame: layout.idleHoverFrame(on: displayFrame), radius: 0, roundedTop: false)
-        }
-        if let bubble = bubbleFrame, IslandHitRegion.containsBubble(point, frame: bubble) { return true }
-        guard let frame = surfaceFrame else { return false }
-        return IslandHitRegion.contains(point, frame: frame, radius: expanded ? 34 : layout.compactSize.height / 2, roundedTop: !layout.hasHardwareNotch)
+        pointerRegion(for: presentation, hasBubble: hud == nil && compactActivities.bubble != nil)?.contains(point) == true
+    }
+    private func pointerRegion(for mode: IslandPresentation, hasBubble: @autoclosure () -> Bool) -> IslandPointerRegion? {
+        guard let displayFrame, mode != .hidden || idleHoverAllowed else { return nil }
+        return IslandPointerRegion(layout: layout, screen: displayFrame, presentation: mode,
+                                   expansion: mode == .expanded ? expansion : .pane(),
+                                   hasBubble: mode == .compact && hasBubble())
     }
     /// Other apps' clicks only matter for opening the bare notch or dismissing an open panel.
     /// Drag tracking belongs exclusively to Files. A compact player needs neither monitor.
@@ -443,12 +444,17 @@ final class NotchController {
         let listening = interactive && panel != nil && !observers.isEmpty
         monitorMouse(listening ? Self.mouseEvents(files: shows(.files), expanded: expanded,
                      bareNotch: presentation == .hidden && idleHoverAllowed) : [])
+        // Clearance can hide or restore the wings. Resolve hit geometry only after that change.
+        lazy var current = self.compactActivities
+        let eligible = interactive && !expanded && !fileDragActive && (wingsAside || resolvePresentation(current) == .compact)
+        lazy var hasBubble = self.hud == nil && current.bubble != nil
         pointer.updateClearance(at: point, layout: layout, displayFrame: displayFrame,
-                                eligible: interactive && !expanded && !fileDragActive && (wingsAside || presentation == .compact),
-                                hasBubble: hud == nil && compactActivities.bubble != nil, readItems: menuBarItemsReader)
-        windowHost.update(presentation, hideImmediately: availability.hideImmediately)
+                                eligible: eligible, hasBubble: eligible && hasBubble, readItems: menuBarItemsReader)
+        let mode = resolvePresentation(current)
+        windowHost.update(mode, hideImmediately: availability.hideImmediately)
         guard let panel else { pointer.reset(); desktopMotion.setWanted(false); return }
-        let inside = interactive && containsPointer(point)
+        let region = interactive ? pointerRegion(for: mode, hasBubble: hasBubble) : nil
+        let inside = region?.contains(point) == true
         if inside { resizeAnchor = nil }
         if let anchor = resizeAnchor, hypot(point.x - anchor.x, point.y - anchor.y) > 5 {
             resizeAnchor = nil
@@ -456,22 +462,15 @@ final class NotchController {
         }
         if !inside { hoverIntent.left() }
         // The window never resizes. Transparent space outside the animated surface passes through.
-        let ignores = presentation == .hidden || !inside
+        let ignores = mode == .hidden || !inside
         if panel.ignoresMouseEvents != ignores { panel.ignoresMouseEvents = ignores }
         if scheduleHover && (inside != pointerInside || (inside && !expanded)) { hover(inside, at: point) }
         // A pointer found gone here has still left: the island closes as it would for the mouse event that's queued,
         // which will then find nothing changed.
         else if pointerInside != inside { if inside { pointerInside = true } else { hover(false) } }
-        pointer.track(sensorFrame, below: panel, continuous: interactive && (pointerInside || expanded || wingsAside))
+        pointer.track(region?.sensorFrame, below: panel, continuous: interactive && (pointerInside || expanded || wingsAside))
         // Only an island on screen has anything to tuck away when the desktop slides.
-        desktopMotion.setWanted(!availability.hideImmediately && (presentation != .hidden || transitioning))
-    }
-    /// Where the pointer can reach the island: the camera housing while it's hidden, otherwise the island itself.
-    private var sensorFrame: CGRect? {
-        guard availability == .ready, let displayFrame else { return nil }
-        if presentation == .hidden { return idleHoverAllowed ? layout.idleHoverFrame(on: displayFrame) : nil }
-        guard let frame = surfaceFrame else { return nil }
-        return bubbleFrame.map(frame.union) ?? frame
+        desktopMotion.setWanted(!availability.hideImmediately && (mode != .hidden || transitioning))
     }
     func stop() {
         screenshots.stop(); calendar.stop(); transfers.stop()

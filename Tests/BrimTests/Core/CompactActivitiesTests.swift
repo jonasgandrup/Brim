@@ -145,3 +145,35 @@ import Testing
         }
     }
 }
+
+@Test func pointerFollowsTheIslandWithoutTakingClicksInTheGap() {
+    let screen = CGRect(x: -1512, y: 120, width: 1512, height: 982)
+    for notched in [true, false] {
+        let layout = IslandLayout(cutoutWidth: 185, menuBarHeight: 32, hasHardwareNotch: notched)
+        let idle = IslandPointerRegion(layout: layout, screen: screen, presentation: .hidden)
+        #expect(idle.sensorFrame == layout.idleHoverFrame(on: screen))
+        #expect(idle.contains(CGPoint(x: screen.midX, y: screen.maxY)))
+        let compact = IslandPointerRegion(layout: layout, screen: screen, presentation: .compact, hasBubble: true)
+        let bubble = layout.bubbleFrame(on: screen)
+        let gap = CGPoint(x: bubble.minX - 2, y: bubble.midY)
+        #expect(compact.sensorFrame.contains(gap))
+        #expect(!compact.contains(gap))
+        #expect(compact.contains(CGPoint(x: bubble.midX, y: bubble.midY)))
+        let pane = IslandExpansion.notice(width: 350)
+        let open = IslandPointerRegion(layout: layout, screen: screen, presentation: .expanded, expansion: pane, hasBubble: true)
+        #expect(open.bubble == nil)
+        #expect(open.sensorFrame == layout.frame(on: screen, expanded: true, expansion: pane))
+        #expect(!open.contains(CGPoint(x: open.frame.minX + 1, y: open.frame.minY + 1)))
+    }
+}
+
+@Test func openAndFeedbackPresentationsSkipActivityReads() {
+    var reads = 0
+    func sample() -> CompactActivities { reads += 1; return CompactActivities(media: true) }
+    let open = IslandPresentation.resolve(expanded: true, activities: sample(), hasFeedback: false, dismissed: false)
+    let notice = IslandPresentation.resolve(expanded: false, activities: sample(), hasFeedback: true, dismissed: false)
+    #expect(open == .expanded && notice == .compact)
+    #expect(reads == 0)
+    let compact = IslandPresentation.resolve(expanded: false, activities: sample(), hasFeedback: false, dismissed: false)
+    #expect(compact == .compact && reads == 1)
+}

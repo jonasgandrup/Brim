@@ -50,34 +50,6 @@ enum MediaScriptRunner {
     }
 }
 
-/// A line from the helper: an answer to the oldest waiting read, or one of its own announcements.
-enum NowPlayingHelperLine: Equatable {
-    case reply(String), listening, changed, ignored
-    init(_ line: String) {
-        switch line {
-        case "listening": self = .listening
-        case "changed": self = .changed
-        case "": self = .ignored
-        default: self = .reply(line)
-        }
-    }
-
-    /// A cover can span hundreds of chunks. Search only new bytes and decode UTF-8 once per line.
-    static func consume(_ chunk: Data, partial: inout Data, handle: (Self) -> Void) {
-        var start = chunk.startIndex
-        while let newline = chunk[start...].firstIndex(of: 0x0A) {
-            partial.append(chunk[start..<newline])
-            let line = String(decoding: partial, as: UTF8.self)
-            // Reuse small metadata buffers without holding onto megabytes after an artwork reply.
-            if partial.count > 16_384 { partial = Data() }
-            else { partial.removeAll(keepingCapacity: true) }
-            handle(Self(line))
-            start = chunk.index(after: newline)
-        }
-        partial.append(chunk[start...])
-    }
-}
-
 /// One long-lived scripting process answers Now Playing reads over stdin/stdout, instead of a new
 /// `osascript` launch per poll. Requests are answered in order. It also says when playback changes, so Brim
 /// reads then instead of asking at all. A helper that hangs or quits comes back by itself, and a periodic

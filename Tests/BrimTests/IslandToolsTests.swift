@@ -487,24 +487,6 @@ private func alarmDefaults(saved: Date, repeating: AlarmRepeat) throws -> (UserD
     timer.cancel()
 }
 
-@Test func aPartialDownloadNobodyWritesToIsStalled() throws {
-    let now = Date()
-    #expect(TransferScan.isStalled(lastWrite: now.addingTimeInterval(-121), now: now))
-    #expect(!TransferScan.isStalled(lastWrite: now.addingTimeInterval(-10), now: now))
-    #expect(!TransferScan.isStalled(lastWrite: nil, now: now))
-    let package = FileManager.default.temporaryDirectory.appendingPathComponent("brim-\(UUID().uuidString).download")
-    try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: package) }
-    let old = now.addingTimeInterval(-3600)
-    try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: package.path)
-    let inside = package.appendingPathComponent("partial")
-    try Data("x".utf8).write(to: inside)
-    try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: inside.path)
-    try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: package.path)
-    let newest = try #require(TransferScan.lastWrite(of: package))
-    #expect(abs(newest.timeIntervalSince(now)) < 2)
-}
-
 @Test @MainActor func addingToTheShelfSkipsRepeatsAndMissingFiles() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("brim-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

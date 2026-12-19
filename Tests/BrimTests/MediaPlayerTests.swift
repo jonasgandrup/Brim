@@ -401,27 +401,6 @@ private actor PlaybackFeed {
     media.stop()
 }
 
-@Test func largeArtworkRepliesAndSplitUnicodeStayInOrder() {
-    var partial = Data()
-    var replies: [NowPlayingHelperLine] = []
-    let payload = "🎵" + String(repeating: "A", count: 2_000_000)
-    let bytes = Data(("listening\n" + payload + "\nchanged\nnext\n").utf8)
-    // Split the emoji and the large payload, then deliver several lines in the final chunk.
-    for chunk in [bytes[..<12], bytes[12..<100_000], bytes[100_000...]] {
-        NowPlayingHelperLine.consume(chunk, partial: &partial) { replies.append($0) }
-    }
-    #expect(replies == [.listening, .reply(payload), .changed, .reply("next")])
-    #expect(partial.isEmpty)
-}
-
-@Test func helperAnnouncementsAreToldApartFromAnswers() {
-    #expect(NowPlayingHelperLine("listening") == .listening)
-    #expect(NowPlayingHelperLine("changed") == .changed)
-    // The script's own empty return value when it ends isn't an answer to anything.
-    #expect(NowPlayingHelperLine("") == .ignored)
-    #expect(NowPlayingHelperLine(#"{"available":true}"#) == .reply(#"{"available":true}"#))
-}
-
 @Test @MainActor func aPlayerThatPublishesNothingBetweenTracksKeepsTheIsland() async {
     let feed = PlaybackFeed(main: session(playerA, title: "One"), rates: [:])
     let media = following(feed)
