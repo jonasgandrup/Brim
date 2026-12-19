@@ -26,12 +26,22 @@ final class FileShelf {
 
     /// When set, the shelf remembers its files across relaunches as bookmarks (references that follow a
     /// moved or renamed file), never as copies. Clearing it forgets the saved list.
-    @ObservationIgnored var persistence: UserDefaults? {
-        didSet {
-            if persistence == nil {
+    @ObservationIgnored private var attachedDefaults: UserDefaults?
+    var persistence: UserDefaults? {
+        get { attachedDefaults }
+        set {
+            guard let defaults = newValue else {
                 bookmarks = ShelfBookmarks()
-                oldValue?.removeObject(forKey: Self.storageKey)
-            } else { save() }
+                attachedDefaults?.removeObject(forKey: Self.storageKey)
+                attachedDefaults = nil
+                return
+            }
+            guard attachedDefaults !== defaults else { return }
+            // Only changes made while saving was off or repairs to a saved
+            // list need to regenerate the persisted snapshot.
+            let needsSave = !files.isEmpty || restore(from: defaults)
+            attachedDefaults = defaults
+            if needsSave { save() }
         }
     }
     static let storageKey = "fileShelfBookmarks"
@@ -108,18 +118,25 @@ final class FileShelf {
         }
         if saved.isEmpty { persistence.removeObject(forKey: Self.storageKey) } else { persistence.set(saved, forKey: Self.storageKey) }
     }
-    /// Brings back the files saved by an earlier session that still exist.
-    func restore(from defaults: UserDefaults) {
-        guard files.isEmpty, let bookmarks = defaults.array(forKey: Self.storageKey) as? [Data] else { return }
-        var urls: [URL] = []
-        for bookmark in bookmarks {
+    /// Returns whether stale, duplicate or missing references need repair.
+    @discardableResult func restore(from defaults: UserDefaults) -> Bool {
+        guard files.isEmpty, let saved = defaults.array(forKey: Self.storageKey) as? [Data] else { return false }
+        var restored: [ShelfFile] = []
+        var seen: Set<URL> = []
+        var needsRefresh = false
+        for data in saved {
             var stale = false
-            guard let url = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting], relativeTo: nil, bookmarkDataIsStale: &stale) else { continue }
-            urls.append(url)
-            self.bookmarks.restore(bookmark, for: url.standardizedFileURL, isStale: stale)
+            guard let url = try? URL(resolvingBookmarkData: data, options: [.withoutUI, .withoutMounting],
+                                     relativeTo: nil, bookmarkDataIsStale: &stale), url.isFileURL else { continue }
+            let file = url.standardizedFileURL
+            guard seen.insert(file).inserted, FileManager.default.fileExists(atPath: file.path) else { continue }
+            restored.append(ShelfFile(url: file))
+            bookmarks.restore(data, for: file, isStale: stale)
+            if stale { needsRefresh = true }
         }
-        if !urls.isEmpty { add(urls); message = nil }
-        Log.shelf.debug("Restored \(urls.count) of \(bookmarks.count) shelf files")
+        if !restored.isEmpty { files = restored; message = nil }
+        Log.shelf.debug("Restored \(restored.count) of \(saved.count) shelf files")
+        return needsRefresh || restored.count != saved.count
     }
     /// Providers can finish in any order. Keep the order supplied by Finder.
     @MainActor private final class DropBatch {

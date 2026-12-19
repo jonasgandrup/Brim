@@ -556,3 +556,64 @@ private func alarmDefaults(saved: Date, repeating: AlarmRepeat) throws -> (UserD
     restored.restore(from: defaults)
     #expect(restored.files.map(\.url) == expected)
 }
+
+@Test @MainActor func attachingClipboardStoreDoesNotRewriteUntouchedPins() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let store = ClipboardPinStore(directory: dir)
+    defer { store.erase() }
+    let empty = ClipboardShelf()
+    empty.persistence = store
+    #expect(!FileManager.default.fileExists(atPath: dir.path))
+    empty.add(.text("saved"))
+    let index = dir.appendingPathComponent("pins.json")
+    // An atomic save replaces the file. A hard link keeps its original inode alive.
+    let link = dir.appendingPathComponent("initial")
+    try FileManager.default.linkItem(at: index, to: link)
+    let shelf = ClipboardShelf()
+    shelf.persistence = store
+    #expect(shelf.pins == empty.pins)
+    let attributes = try FileManager.default.attributesOfItem(atPath: link.path)
+    #expect((attributes[.referenceCount] as? NSNumber)?.intValue == 2)
+    shelf.persistence = nil
+    shelf.add(.text("in memory"))
+    shelf.persistence = store
+    #expect(store.load() == shelf.pins)
+}
+
+@Test @MainActor func failedClipboardRestoreStaysDetachedAfterAnEdit() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let store = ClipboardPinStore(directory: dir)
+    defer { store.erase() }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let index = dir.appendingPathComponent("pins.json")
+    let bytes = Data("invalid index".utf8)
+    try bytes.write(to: index)
+    let shelf = ClipboardShelf()
+    shelf.persistence = store
+    shelf.add(.text("new pin"))
+    shelf.persistence = store
+    #expect(shelf.persistence == nil)
+    #expect(try Data(contentsOf: index) == bytes)
+}
+
+@Test @MainActor func attachingBookmarksRepairsDuplicatesAndPreservesUnsavedEdits() throws {
+    let suite = "BrimTests.Bookmarks." + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    try Data().write(to: file)
+    let data = try file.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+    defaults.set([data, data], forKey: FileShelf.storageKey)
+    let shelf = FileShelf()
+    shelf.persistence = defaults
+    #expect(shelf.files.count == 1)
+    #expect(defaults.array(forKey: FileShelf.storageKey)?.count == 1)
+    shelf.persistence = nil
+    #expect(defaults.object(forKey: FileShelf.storageKey) == nil)
+    shelf.persistence = defaults
+    #expect(defaults.array(forKey: FileShelf.storageKey)?.count == 1)
+    let copy = FileShelf()
+    copy.persistence = defaults
+    #expect(copy.files == shelf.files)
+}

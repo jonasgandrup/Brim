@@ -328,10 +328,11 @@ final class NotchController {
         observers.append(workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             let activated = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             let bundle = activated?.bundleIdentifier
-            Task { @MainActor in self?.frontApp = bundle }
-            guard activated?.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+            let isBrim = activated?.processIdentifier == ProcessInfo.processInfo.processIdentifier
             Task { @MainActor in
-                guard let self, !self.transitioning else { return }
+                guard let self, !self.observers.isEmpty else { return }
+                self.frontApp = bundle
+                guard !isBrim, !self.transitioning else { return }
                 // Switching apps must not retract/recreate the camera cover.
                 if self.expanded && self.previewPointer == nil { self.setExpanded(false) }
                 self.followActiveDisplayIfNeeded()

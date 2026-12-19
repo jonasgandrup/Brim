@@ -111,10 +111,27 @@ struct ClipboardPinStore: Sendable {
         thumbnails[pin.id] = thumbnail
         return thumbnail
     }
-    /// When set, pins survive relaunches in Application Support.
-    @ObservationIgnored var persistence: ClipboardPinStore? {
-        didSet {
-            if persistence == nil { oldValue?.erase() } else { try? persistence?.save(pins) }
+    @ObservationIgnored private var store: ClipboardPinStore?
+    /// Attach only after loading. An unchanged launch should never create the
+    /// directory, rewrite the index or enumerate PNGs for cleanup.
+    var persistence: ClipboardPinStore? {
+        get { store }
+        set {
+            guard let next = newValue else {
+                store?.erase()
+                store = nil
+                return
+            }
+            guard store?.directory != next.directory else { return }
+            if pins.isEmpty {
+                guard restore(from: next) else { return }
+            } else {
+                // Persistence was off while new pins were added. Don't replace
+                // an unreadable index if a previous restore failed.
+                guard next.load() != nil else { return }
+                try? next.save(pins)
+            }
+            store = next
         }
     }
     /// Brings back pins saved by an earlier session, without saving over them first. False when the saved pins

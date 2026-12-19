@@ -131,10 +131,11 @@ extension NotchController {
         withObservationTracking {
             _ = preferences?.mediaEnabled
             _ = media?.playing
-            _ = media?.source
+            // The foreground app can only displace a real media session.
+            // Keep the source observed so starting playback re-arms this read.
+            if media?.source != nil { _ = frontApp }
             _ = media?.sleepTimer.schedule
             _ = media?.holdingScrubber
-            _ = frontApp
             _ = shelf.files
             _ = shelf.systemUIActive
             _ = clipboard.pins

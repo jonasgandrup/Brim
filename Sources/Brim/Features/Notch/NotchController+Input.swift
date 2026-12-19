@@ -211,14 +211,13 @@ extension NotchController {
     func configureShelfPersistence(_ keep: Bool) {
         guard let defaults = AppEnvironment.persistentDefaults else { return }
         if keep, shelf.persistence == nil {
-            shelf.restore(from: defaults)
             shelf.persistence = defaults
         } else if !keep, shelf.persistence != nil {
             shelf.persistence = nil
         }
         // Clipboard pins follow the same switch; turning it off deletes the saved copies.
         if keep, clipboard.persistence == nil, let store = ClipboardPinStore.standard {
-            if clipboard.restore(from: store) { clipboard.persistence = store }
+            clipboard.persistence = store
         } else if !keep, clipboard.persistence != nil {
             clipboard.persistence = nil
         }
