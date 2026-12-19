@@ -13,6 +13,7 @@ private final class IslandHostingView: NSHostingView<IslandView> {
     private(set) var panel: NSPanel?
     private(set) var displayFrame: CGRect?
     @ObservationIgnored private var idleHideTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var hasContent = false
     @ObservationIgnored private var panelKeyObserver: NSObjectProtocol?
 
     func detach() {
@@ -22,6 +23,7 @@ private final class IslandHostingView: NSHostingView<IslandView> {
         panelKeyObserver = nil
         panel?.orderOut(nil)
         panel?.contentView = nil
+        hasContent = false
         panel = nil
         displayFrame = nil
     }
@@ -35,8 +37,7 @@ private final class IslandHostingView: NSHostingView<IslandView> {
         return notched ?? NSScreen.main
     }
 
-    func attach(to screen: NSScreen, edge: PointerEdge?, onKeyWindow: @escaping @MainActor @Sendable () -> Void,
-                content: () -> IslandView) {
+    func attach(to screen: NSScreen, onKeyWindow: @escaping @MainActor @Sendable () -> Void) {
         displayFrame = screen.frame
         let hasNotch = screen.safeAreaInsets.top > 0
         let cutout: CGFloat
@@ -44,7 +45,7 @@ private final class IslandHostingView: NSHostingView<IslandView> {
             cutout = max(160, right.minX - left.maxX)
         } else { cutout = 190 }
         layout = IslandLayout(cutoutWidth: cutout, menuBarHeight: max(28, screen.safeAreaInsets.top), hasHardwareNotch: hasNotch)
-        let panel = IslandPanel(contentRect: layout.panelFrame(on: screen.frame), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let panel = IslandPanel(contentRect: layout.panelFrame(on: screen.frame), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false
         panel.animationBehavior = .none
         // Status-bar level keeps the narrow activity wings visible above the menu-bar background.
@@ -59,12 +60,19 @@ private final class IslandHostingView: NSHostingView<IslandView> {
         panelKeyObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { onKeyWindow() }
         }
+    }
+
+    /// Keep a stable panel for geometry and pointer routing, but don't build a
+    /// SwiftUI tree for an island that has never been displayed on this screen.
+    func mount(edge: PointerEdge?, content: () -> IslandView) {
+        guard !hasContent, let panel, let displayFrame else { return }
+        hasContent = true
         let hosting = IslandHostingView(rootView: content())
         // SwiftUI's intrinsic minimum must not enlarge the collapsed NSPanel.
         hosting.sizingOptions = []
         panel.contentView = hosting
         edge?.watch(hosting)
-        panel.setFrame(layout.panelFrame(on: screen.frame), display: true)
+        panel.setFrame(layout.panelFrame(on: displayFrame), display: true)
     }
 
     func update(_ presentation: IslandPresentation, hideImmediately: Bool) {

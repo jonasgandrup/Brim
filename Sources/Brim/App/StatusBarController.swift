@@ -52,11 +52,17 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     /// Optional readout beside the icon: battery, or the running timer or stopwatch.
     private func observeStatus() {
         withObservationTracking {
-            _ = model.preferences.menuBarStatus
+            switch model.preferences.menuBarStatus {
+            case .off: break
+            case .battery:
+                _ = model.status.battery
+                _ = model.status.details
+            case .activity:
+                _ = model.notch.countdown.state
+                _ = model.notch.clock.stopwatch
+                _ = model.notch.clock.ringing
+            }
             _ = model.updates.release
-            _ = model.status.battery; _ = model.status.details
-            _ = model.notch.countdown.state
-            _ = model.notch.clock.stopwatch; _ = model.notch.clock.ringing
             _ = model.notch.manualPresentation
         } onChange: { [weak self] in
             Task { @MainActor in self?.observeStatus() }
@@ -76,8 +82,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private var statusTicker: Timer?
     private func syncStatusTicker() {
         let countdown = model.notch.countdown, clock = model.notch.clock
+        guard model.preferences.menuBarStatus == .activity else { statusTicker?.invalidate(); statusTicker = nil; return }
         let running = countdown.state.phase == .running || (!countdown.active && clock.stopwatch.running)
-        guard model.preferences.menuBarStatus == .activity, running else { statusTicker?.invalidate(); statusTicker = nil; return }
+        guard running else { statusTicker?.invalidate(); statusTicker = nil; return }
         guard statusTicker == nil else { return }
         let seconds = countdown.state.phase == .running ? countdown.remaining : clock.stopwatch.value(at: ClockTools.continuousNow)
         let partial = seconds - floor(seconds)

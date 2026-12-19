@@ -179,6 +179,16 @@ final class Preferences {
     static func clampTarget(_ value: Int) -> Int { min(100, max(50, value)) }
     static func clampLow(_ value: Int) -> Int { value <= 0 ? 0 : min(50, max(5, value)) }
     private func save(_ value: Any, _ key: String) { defaults.set(value, forKey: key) }
+    /// Reads only the settings that need to reconfigure a service. Display-only
+    /// choices are observed by their views. No per-render hashable array.
+    func trackServiceSettings() {
+        _ = (notchEnabled, switcherEnabled, scaleEnabled, lidEffectEnabled, lidFoldStyle)
+        _ = (showOnExternal, followActiveDisplay, toolShortcutsEnabled, toolShortcutModifiers, sectionShortcuts)
+        _ = (mediaEnabled, playerAccess, screenshotShelf, keepShelf, calendarPreview, liveTransfers)
+        _ = (bluetoothBatteries, menuBarStatus, systemChanges, smallNotices, openWhenIdle)
+        _ = (showFiles, showClipboard, showClock, shortcut, automaticUpdateChecks)
+    }
+
     func applyAppearance() {
         NSApp.appearance = switch appearance {
         case .system: nil

@@ -27,18 +27,6 @@ struct SettingsView: View {
             .id(model.page.id + "/" + (model.islandSection?.id ?? ""))
         }
         .frame(minWidth: 820, minHeight: 560)
-        .onChange(of: applied) { model.apply() }
-        .onChange(of: preferences.shortcut) { model.switcher.stop(); model.apply() }
-    }
-    /// The settings the running app is set up from. Watched as one value: a level that flips several switches at once
-    /// applies them once, and the compiler checks one call instead of a chain of two dozen.
-    private var applied: [AnyHashable] {
-        [preferences.notchEnabled, preferences.switcherEnabled, preferences.scaleEnabled, preferences.lidEffectEnabled,
-         preferences.showOnExternal, preferences.followActiveDisplay, preferences.toolShortcutsEnabled,
-         preferences.toolShortcutModifiers, preferences.sectionShortcuts, preferences.mediaEnabled, preferences.playerAccess,
-         preferences.screenshotShelf, preferences.keepShelf, preferences.calendarPreview, preferences.liveTransfers,
-         preferences.bluetoothBatteries, preferences.menuBarStatus, preferences.lidFoldStyle, preferences.systemChanges,
-         preferences.smallNotices, preferences.openWhenIdle, preferences.showFiles, preferences.showClipboard, preferences.showClock]
     }
 
     // MARK: Sidebar
@@ -155,8 +143,6 @@ struct SettingsView: View {
             }
             Toggle(isOn: binding(\.automaticUpdateChecks)) {
                 SettingsLabel(title: "Check Automatically", detail: "Check GitHub daily for new releases. You decide when to install.")
-            }.onChange(of: preferences.automaticUpdateChecks) {
-                if !AppEnvironment.isSmokeTest { updates.setAutomatic(preferences.automaticUpdateChecks) }
             }
         }
         Section("Features") {

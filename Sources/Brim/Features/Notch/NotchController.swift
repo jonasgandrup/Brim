@@ -451,6 +451,7 @@ final class NotchController {
         pointer.updateClearance(at: point, layout: layout, displayFrame: displayFrame,
                                 eligible: eligible, hasBubble: eligible && hasBubble, readItems: menuBarItemsReader)
         let mode = resolvePresentation(current)
+        if mode != .hidden { mountIslandIfNeeded() }
         windowHost.update(mode, hideImmediately: availability.hideImmediately)
         guard let panel else { pointer.reset(); desktopMotion.setWanted(false); return }
         let region = interactive ? pointerRegion(for: mode, hasBubble: hasBubble) : nil
@@ -526,21 +527,29 @@ final class NotchController {
         hoverTask?.cancel(); hoverTask = nil; hoverIntent.left()
         pointer.reset()
         expanded = false; pointerInside = false
-        guard let preferences, let status, let media, preferences.notchEnabled, let screen = windowHost.targetScreen(for: preferences) else {
+        guard let preferences, status != nil, media != nil, preferences.notchEnabled, let screen = windowHost.targetScreen(for: preferences) else {
             // No display to show on: nothing should go on hit-testing or listening for the one that went away.
             updateInteraction(scheduleHover: false); return
         }
-        windowHost.attach(to: screen, edge: pointer.edge, onKeyWindow: { [weak self] in self?.keys.stop() }) {
+        windowHost.attach(to: screen) { [weak self] in self?.keys.stop() }
+        updateInteraction(scheduleHover: false)
+    }
+    private func mountIslandIfNeeded() {
+        guard !windowHost.hasContent, let preferences, let status, let media else { return }
+        windowHost.mount(edge: pointer.edge) {
             IslandView(controller: self, preferences: preferences, status: status, media: media)
         }
-        updateInteraction(scheduleHover: false)
     }
     func setExpanded(_ value: Bool, fastApproach: Bool = false) {
         collapseTask?.cancel(); hoverTask?.cancel(); hoverTask = nil
         guard panel != nil, availability == .ready || !value, value != expanded else { return }
         // One SwiftUI animation owns the shape, content and opacity. No NSWindow animator or I/O here.
         if !value { paneTask?.cancel(); displayedTab = selectedTab; paneOpacity = 1 }
-        if value { hudTask?.cancel(); hud = nil }
+        if value {
+            // Establish the closed geometry before the first expansion animates.
+            mountIslandIfNeeded()
+            hudTask?.cancel(); hud = nil
+        }
         // A section that was turned off can't be opened; go to what's happening instead.
         if value && !shows(selectedTab) { selectedTab = contextTab() }
         if !value { hoverIntent.spend() } else { activityLifecycle.dismissal.reset() }

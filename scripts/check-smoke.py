@@ -22,7 +22,7 @@ for name in sorted(rendered):
                 or int.from_bytes(header[16:20], "big") == 0 or int.from_bytes(header[20:24], "big") == 0):
             errors.append(name)
 
-checks = ("settingsWindow", "islandTransitionsKeepPanelStable", "islandRapidTabChangesSettle",
+checks = ("settingsWindow", "settingsHostReleased", "settingsReopened", "islandTransitionsKeepPanelStable", "islandRapidTabChangesSettle",
           "islandPointerExitClosesPromptly", "nativeMenusRetainIsland", "switcherTucksIsland",
           "islandIdleHoverOpens", "islandHoverAfterTransitions")
 for check in checks:

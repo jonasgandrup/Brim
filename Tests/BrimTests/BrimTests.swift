@@ -932,6 +932,23 @@ import Observation
 
 private final class RedrawCount: @unchecked Sendable { var value = 0 }
 
+@Test @MainActor func serviceObservationIgnoresDisplaySettingsAndCoalescesPresets() throws {
+    let suite = "BrimTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let preferences = Preferences(defaults: defaults)
+    let changes = RedrawCount()
+    withObservationTracking { preferences.trackServiceSettings() } onChange: { changes.value += 1 }
+    preferences.haptics.toggle()
+    preferences.chargeTarget = 85
+    #expect(changes.value == 0)
+    preferences.level = .everything
+    #expect(changes.value == 1)
+    withObservationTracking { preferences.trackServiceSettings() } onChange: { changes.value += 1 }
+    preferences.shortcut = .option
+    #expect(changes.value == 2)
+}
+
 @Test @MainActor func aPointerMovingElsewhereDoesNotRedrawTheIsland() {
     let controller = NotchController()
     let redraws = RedrawCount()

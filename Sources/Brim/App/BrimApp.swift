@@ -27,7 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         let model = BrimAppModel.shared
         statusBar = StatusBarController(model: model)
-        model.apply()
+        model.start()
         ready = true; follow(waitingLinks); waitingLinks = []
         if AppEnvironment.printsLidDiagnostics {
             Task { @MainActor in
@@ -102,11 +102,12 @@ final class BrimAppModel {
     var page: SettingsPage = .general { didSet { if page != oldValue { islandSection = nil } } }
     /// A Island sub-page, or nil for the page itself.
     var islandSection: IslandSection?
-    var loginEnabled = SMAppService.mainApp.status == .enabled
+    var loginEnabled = false
     var loginMessage: String?
     private(set) var settingsWindow: NSWindow?
     private(set) var scaleWindow: NSWindow?
-    private var activationObserver: NSObjectProtocol?
+    @ObservationIgnored private var activationObserver: NSObjectProtocol?
+    @ObservationIgnored private var active = false
     private init() {
         lid.hasScreenAccess = { [permissions] in permissions.screenRecording }
         switcher.hasScreenAccess = { [permissions] in permissions.screenRecording }
@@ -114,15 +115,50 @@ final class BrimAppModel {
         activationObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                self.permissions.refresh(); self.lid.verifyDesktopCapture(); self.switcher.configure(preferences: self.preferences)
-                self.notch.calendar.recheckAccess()
-                self.refreshLogin()
+                if self.needsPermissions { self.permissions.refresh() }
+                if self.preferences.lidEffectEnabled { self.lid.verifyDesktopCapture() }
+                if self.preferences.switcherEnabled { self.switcher.configure(preferences: self.preferences) }
+                if self.preferences.calendarPreview { self.notch.calendar.recheckAccess() }
+                if self.settingsWindow != nil { self.refreshLogin() }
             }
         }
     }
-    func apply() {
+    private var needsPermissions: Bool {
+        settingsWindow != nil || preferences.switcherEnabled || preferences.lidEffectEnabled
+    }
+
+    func start() {
+        guard !active else { return }
+        active = true
         preferences.applyAppearance()
-        permissions.refresh()
+        if AppEnvironment.printsLidDiagnostics { refreshLogin() }
+        observeServices()
+        apply()
+    }
+
+    /// A preference preset changes several switches synchronously. Observation
+    /// fires once before the first write. Apply the finished preset next turn,
+    /// even if the Settings window closed or a shortcut made the change.
+    private func observeServices() {
+        let shortcut = preferences.shortcut
+        let automatic = preferences.automaticUpdateChecks
+        withObservationTracking {
+            preferences.trackServiceSettings()
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.active else { return }
+                self.observeServices()
+                if shortcut != self.preferences.shortcut { self.switcher.stop() }
+                if automatic != self.preferences.automaticUpdateChecks && !AppEnvironment.isSmokeTest {
+                    self.updates.setAutomatic(self.preferences.automaticUpdateChecks)
+                }
+                self.apply()
+            }
+        }
+    }
+
+    func apply() {
+        if needsPermissions { permissions.refresh() }
         if preferences.notchEnabled {
             status.start(watchAudio: preferences.systemChanges)
             notch.start(preferences: preferences, status: status, media: media, onOpenSettings: { [weak self] in self?.openSettings(page: .notch) })
@@ -163,6 +199,7 @@ final class BrimAppModel {
         }
     }
     func stop() {
+        active = false
         updates.setAutomatic(false)
         toolShortcuts.stop(); scale.stop(); lid.stop(); switcher.stop()
         // Timers are saved, not cancelled, so a running countdown picks up again after relaunch.
@@ -172,7 +209,9 @@ final class BrimAppModel {
     func openSettings(page: SettingsPage? = nil) {
         if let page { self.page = page }
         if settingsWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 690), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+            refreshLogin()
+            if !needsPermissions { permissions.refresh() }
+            let window = SettingsWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 690), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
             window.title = String(localized: "Brim Settings"); window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
             window.minSize = NSSize(width: 820, height: 600); window.isReleasedWhenClosed = false
             // AppKit already owns the saved frame and minimum size. Avoid
@@ -183,6 +222,7 @@ final class BrimAppModel {
             let frameName = AppEnvironment.isSmokeTest ? "BrimSmokeSettings" : "SenseSettings"
             // Where it was left; centred only the first time.
             window.setFrameAutosaveName(frameName); if !window.setFrameUsingName(frameName) { window.center() }
+            window.onClose = { [weak self] in self?.settingsWindow = nil }
             settingsWindow = window
         }
         NSApp.activate(); settingsWindow?.makeKeyAndOrderFront(nil)
@@ -224,5 +264,19 @@ final class BrimAppModel {
         let status = SMAppService.mainApp.status
         loginEnabled = status == .enabled
         loginMessage = error ?? (status == .requiresApproval ? String(localized: "Approve Brim in System Settings → General → Login Items.") : nil)
+    }
+}
+
+
+/// The app model owns the selected page and AppKit saves the frame. Releasing
+/// the host on close also stops its subscriptions to live app state.
+private final class SettingsWindow: NSWindow {
+    var onClose: () -> Void = {}
+
+    override func close() {
+        super.close()
+        contentView = nil
+        onClose()
+        onClose = {}
     }
 }

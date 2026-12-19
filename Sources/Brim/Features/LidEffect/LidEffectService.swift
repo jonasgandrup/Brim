@@ -138,6 +138,8 @@ final class LidEffectService {
         }
     }
     func stop() {
+        // An unopened reader needs no asynchronous close on each settings edit.
+        guard task != nil || !observers.isEmpty else { return }
         setupProbeTask?.cancel(); setupProbeTask = nil; captureCheck = .unverified
         generation += 1; task?.cancel(); task = nil; locked = false; displaysAsleep = false; wakeReader()
         captureTask?.cancel(); captureTask = nil

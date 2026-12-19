@@ -4,10 +4,10 @@ import ScreenCaptureKit
 
 @MainActor @Observable
 final class PermissionService {
-    var accessibility = AXIsProcessTrusted()
+    var accessibility = false
     private var accessibilityPoll: Task<Void, Never>?
     private(set) var screenRecordingRequested = false
-    var screenRecording = CGPreflightScreenCaptureAccess()
+    var screenRecording = false
     private var probeTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
     /// What a real capture query said, once per launch. CGPreflightScreenCaptureAccess can report "denied" for a
