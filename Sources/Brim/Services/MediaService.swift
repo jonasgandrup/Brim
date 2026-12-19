@@ -276,7 +276,7 @@ final class MediaService {
             })
         }
         NowPlayingHelper.shared.onChange = { [weak self] in Task { @MainActor in self?.announced(session) } }
-        NowPlayingHelper.shared.keepListening()
+        NowPlayingHelper.shared.keepListening(inBackground: true)
         refresh()
     }
     private var wakeObservers: [NSObjectProtocol] = []

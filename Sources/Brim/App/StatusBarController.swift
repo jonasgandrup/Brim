@@ -52,7 +52,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         item.menu = menu
         // Actions and keyboard equivalents are available immediately. AppKit
         // asks for a fresh menu before display, including its SF Symbols.
-        rebuildMenu(includeImages: false)
+        rebuildMenu(forDisplay: false)
         installApplicationMenu()
         observeStatus()
     }
@@ -162,12 +162,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         NSApp.mainMenu = main
     }
     func menuNeedsUpdate(_ menu: NSMenu) { rebuildMenu() }
-    private func rebuildMenu(includeImages: Bool = true) {
+    private func rebuildMenu(forDisplay: Bool = true) {
         @discardableResult
         func add(_ title: String, action: Selector? = nil, key: String = "", symbol: String? = nil) -> NSMenuItem {
             let entry = NSMenuItem(title: title, action: action, keyEquivalent: key)
             entry.target = self
-            if includeImages, let symbol { entry.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+            if forDisplay, let symbol { entry.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
             menu.addItem(entry)
             return entry
         }
@@ -198,7 +198,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             let keyed = model.preferences.toolShortcutsEnabled && model.preferences.sectionShortcuts
             let entry = NSMenuItem(title: title, action: action, keyEquivalent: keyed ? key : "")
             entry.target = self; entry.isEnabled = ready
-            if includeImages { entry.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+            if forDisplay { entry.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
             if keyed { entry.keyEquivalentModifierMask = model.preferences.toolShortcutModifiers.menuMask }
             sections.addItem(entry)
         }
@@ -206,10 +206,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         if model.preferences.notchEnabled {
             add(notch.manualPresentation ? String(localized: "Show Island") : String(localized: "Hide Island"), action: #selector(togglePresentation), symbol: notch.manualPresentation ? "eye" : "eye.slash")
         }
-        let extras = model.preferences.scaleEnabled || (model.preferences.menuLockMac && LockScreenService.available)
-        if extras { menu.addItem(.separator()) }
+        // This item has no shortcut. Resolve the optional login framework
+        // only for a menu about to be displayed.
+        let showLock = forDisplay && model.preferences.menuLockMac && LockScreenService.available
+        if model.preferences.scaleEnabled || showLock { menu.addItem(.separator()) }
         if model.preferences.scaleEnabled { add(String(localized: "Open Trackpad Scale"), action: #selector(openScale), symbol: "scalemass") }
-        if model.preferences.menuLockMac && LockScreenService.available { add(String(localized: "Lock Mac"), action: #selector(lockMac), symbol: "lock") }
+        if showLock { add(String(localized: "Lock Mac"), action: #selector(lockMac), symbol: "lock") }
         menu.addItem(.separator())
         add(String(localized: "About Brim"), action: #selector(openAbout), symbol: "info.circle")
         let updates = model.updates

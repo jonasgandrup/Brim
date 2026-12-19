@@ -54,3 +54,20 @@ import Testing
     #expect(!line.contains(10))
     #expect(try JSONSerialization.jsonObject(with: line) as? [String] == arguments)
 }
+
+@Test func backgroundListenerCanBeStoppedOrReadImmediately() async {
+    let helper = NowPlayingHelper(executable: URL(fileURLWithPath: "/bin/cat"), arguments: [], report: { _ in })
+    defer { helper.stop() }
+    for i in 0..<4 {
+        helper.keepListening(inBackground: true)
+        helper.stop()
+        #expect(await helper.read(["stopped"]) == nil)
+        helper.keepListening(inBackground: true)
+        let request = ["read", String(i)]
+        let result = await helper.read(request)
+        #expect(result == NowPlayingHelper.requestLine(request))
+        #expect(helper.isRunning)
+        helper.stop()
+    }
+    #expect(!helper.isRunning)
+}

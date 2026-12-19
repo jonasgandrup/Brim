@@ -66,12 +66,22 @@ final class NowPlayingHelper: @unchecked Sendable {
         failed.forEach { $0.resume(returning: nil) }
     }
     /// MediaService requests the initial snapshot itself. Only a *restart* needs a catch-up.
-    func keepListening() {
+    func keepListening(inBackground: Bool = false) {
         lock.withLock {
             guard !keepAlive else { return }
             keepAlive = true
             quickExits = 0
-            _ = launchIfNeededLocked()
+            if inBackground {
+                // Commit the listening intent before returning. An immediate read
+                // can win this race and start the same helper. A stop wins too,
+                // since launchIfNeededLocked checks keepAlive under the same lock.
+                writer.async { [weak self] in
+                    guard let self else { return }
+                    self.lock.withLock { _ = self.launchIfNeededLocked() }
+                }
+            } else {
+                _ = launchIfNeededLocked()
+            }
         }
     }
 

@@ -141,25 +141,15 @@ final class SystemStatus {
         return AudioOutput(id: device, name: title, transport: transport)
     }
 
-    private var deviceListener: AudioObjectPropertyListenerBlock?
+    @ObservationIgnored private var deviceListener: AudioDeviceObservation?
     private func watchDefaultDevice() {
         guard deviceListener == nil else { return }
-        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            Task { @MainActor in self?.refreshOutput() }
+        deviceListener = AudioDeviceObservation([kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDevices]) { [weak self] _ in
+            self?.refreshOutput()
         }
-        deviceListener = listener
-        var a = address(kAudioHardwarePropertyDefaultOutputDevice)
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &a, .main, listener)
-        var devices = address(kAudioHardwarePropertyDevices)
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &devices, .main, listener)
-        refreshOutput()
     }
     private func unwatchDefaultDevice() {
-        guard let listener = deviceListener else { return }
-        var a = address(kAudioHardwarePropertyDefaultOutputDevice)
-        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &a, .main, listener)
-        var devices = address(kAudioHardwarePropertyDevices)
-        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &devices, .main, listener)
+        guard deviceListener != nil else { return }
         deviceListener = nil
         outputChanges = AudioOutputChanges()
     }

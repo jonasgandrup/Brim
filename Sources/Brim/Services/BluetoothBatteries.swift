@@ -72,28 +72,20 @@ enum BluetoothReport {
     private var started = false
     private var refreshTask: Task<Void, Never>?
     private var known: Set<String>?
-    private var listener: AudioObjectPropertyListenerBlock?
+    @ObservationIgnored private var listener: AudioDeviceObservation?
 
     /// Read once at start, then when an audio accessory connects: that's the moment the island shows its levels,
     /// so nothing runs in between.
     func start() {
         guard !started else { return }
         started = true
-        refreshSoon(after: .zero)
-        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            // Battery levels show up a moment after an accessory connects.
-            Task { @MainActor in self?.refreshSoon(after: .seconds(3)) }
+        listener = AudioDeviceObservation([kAudioHardwarePropertyDevices]) { [weak self] event in
+            // The baseline is immediate. Battery levels take time to appear after connection.
+            self?.refreshSoon(after: event == .initial ? .zero : .seconds(3))
         }
-        self.listener = listener
-        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, listener)
     }
     func stop() {
         started = false; refreshTask?.cancel(); refreshTask = nil
-        if let listener {
-            var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, listener)
-        }
         listener = nil; devices = []; known = nil
     }
     private func refreshSoon(after delay: Duration) {
@@ -105,7 +97,7 @@ enum BluetoothReport {
         }
     }
     func refresh() async {
-        guard let data = await reader(), started || known == nil else { return }
+        guard let data = await reader(), !Task.isCancelled, started || known == nil else { return }
         apply(BluetoothReport.parse(data))
     }
     func apply(_ next: [BluetoothDevice]) {
