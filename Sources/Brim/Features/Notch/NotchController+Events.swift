@@ -7,22 +7,11 @@ import CoreAudio
 extension NotchController {
     // MARK: Opening tools
     func openTool(_ tool: ToolShortcuts.Tool, fromKeyboard: Bool = false) {
-        pendingTool = (tool, fromKeyboard, ProcessInfo.processInfo.systemUptime)
-        // A turn later, once the menu or shortcut that asked has finished with its event.
-        toolOpenTask?.cancel()
-        toolOpenTask = Task { [weak self] in
-            guard !Task.isCancelled else { return }
-            self?.openPendingTool()
-        }
+        toolRequests.submit(tool, fromKeyboard: fromKeyboard) { [weak self] in self?.openPendingTool() }
     }
-    /// A shortcut pressed while the island is away opens its tool once it's back: growing out of the camera and
-    /// unlocking call this again, so nothing checks in the meantime. One that waited more than a few seconds is dropped,
-    /// since by then it's no longer what you were reaching for.
+
     func openPendingTool() {
-        guard let pending = pendingTool else { return }
-        guard panel != nil, !presentationMode, ProcessInfo.processInfo.systemUptime - pending.at < 5 else { pendingTool = nil; return }
-        guard !transitioning, !suspended else { return }
-        pendingTool = nil
+        guard let pending = toolRequests.take(hasPanel: panel != nil, availability: presentationMode ? .hiddenByUser : availability) else { return }
         let tab: IslandTab? = switch pending.tool {
         case .island: nil
         case .nowPlaying: .music
@@ -129,22 +118,18 @@ extension NotchController {
             return
         }
         screenshotTask?.cancel(); screenshotTask = nil
-        feedbackTask?.cancel(); hudExpiry.cancel(); hud = nil
+        hudExpiry.cancel(); hud = nil
         feedback = IslandFeedback(text: text, symbol: symbol, tint: tint, content: content)
         setExpanded(true)
         announce(text)
-        feedbackTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled, let self else { return }
-            self.dismissFeedback()
-        }
+        feedbackExpiry.schedule(after: .seconds(seconds)) { [weak self] in self?.dismissFeedback() }
     }
     func dismissFeedback() {
         clearFeedback()
         if !pointerInside { setExpanded(false) }
     }
     func clearFeedback() {
-        feedbackTask?.cancel(); feedbackTask = nil
+        feedbackExpiry.cancel()
         screenshotTask?.cancel(); screenshotTask = nil
         if feedback != nil { feedback = nil }
     }

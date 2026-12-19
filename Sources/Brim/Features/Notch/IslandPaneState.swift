@@ -18,6 +18,13 @@ import SwiftUI
         }
     }
 
+    /// Once the host has detached there is no closing animation to finish.
+    func reset(to tab: IslandTab) {
+        unmount.cancel()
+        mounted = false
+        show(tab)
+    }
+
     func show(_ tab: IslandTab, animated: Bool = false) {
         guard animated else {
             switchTab.cancel()

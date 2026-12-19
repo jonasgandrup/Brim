@@ -37,7 +37,7 @@ import Testing
     #expect(pending.isCancelled)
     #expect(island.feedback?.text == "Preview")
     island.setPresentationMode(true)
-    #expect(island.feedback == nil && island.feedbackTask == nil)
+    #expect(island.feedback == nil && !island.feedbackExpiry.pending)
     island.showFeedback("Hidden", symbol: "photo", content: .notice((title: "Join", url: file)))
     #expect(island.feedback == nil)
     island.setPresentationMode(false)
@@ -384,4 +384,62 @@ private struct PlayerLayout: View {
     pane.setExpanded(true)
     try await Task.sleep(for: .milliseconds(650))
     #expect(pane.mounted && pane.displayed == .timer && pane.opacity == 1)
+}
+
+@Test @MainActor func pendingToolsAreLatestOnlyAndExpireWhileAway() throws {
+    let queue = IslandToolRequests()
+    defer { queue.cancel() }
+    func submit(_ tool: ToolShortcuts.Tool, keyboard: Bool = false) {
+        queue.submit(tool, fromKeyboard: keyboard, now: 10) { Issue.record("Superseded delivery") }
+    }
+    submit(.clock)
+    submit(.files, keyboard: true)
+    #expect(queue.take(hasPanel: true, availability: .locked, now: 11) == nil)
+    #expect(queue.take(hasPanel: true, availability: .desktopMoving, now: 12) == nil)
+    let request = try #require(queue.take(hasPanel: true, availability: .ready, now: 14))
+    #expect(request.tool == .files && request.fromKeyboard)
+    #expect(queue.take(hasPanel: true, availability: .ready, now: 14) == nil)
+    submit(.nowPlaying)
+    #expect(queue.take(hasPanel: true, availability: .ready, now: 15) == nil)
+    submit(.transfers)
+    #expect(queue.take(hasPanel: false, availability: .ready, now: 11) == nil)
+    #expect(queue.take(hasPanel: true, availability: .ready, now: 12) == nil)
+    submit(.island)
+    #expect(queue.take(hasPanel: true, availability: .hiddenByUser, now: 11) == nil)
+    #expect(queue.take(hasPanel: true, availability: .ready, now: 12) == nil)
+}
+
+@Test @MainActor func detachedPaneCannotFinishAnEarlierCrossfade() async throws {
+    let pane = IslandPaneState()
+    pane.setExpanded(true)
+    pane.show(.clipboard, animated: true)
+    pane.setExpanded(false)
+    pane.reset(to: .timer)
+    #expect(!pane.mounted && pane.opacity == 1 && pane.displayed == .timer)
+    pane.setExpanded(true)
+    try await Task.sleep(for: .milliseconds(120))
+    #expect(pane.mounted && pane.displayed == .timer && pane.opacity == 1)
+}
+
+@Test @MainActor func oldStatusCannotShowFeedbackAfterReplacementOrStop() throws {
+    let suite = "BrimStatus.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let preferences = Preferences(defaults: defaults)
+    preferences.systemChanges = true
+    preferences.smallNotices = true
+    preferences.bluetoothBatteries = false
+    let island = NotchController()
+    let media = MediaService(defaults: defaults)
+    let old = SystemStatus(), current = SystemStatus()
+    let output = AudioOutput(id: 1, name: "Display", transport: 0)
+    island.start(preferences: preferences, status: old, media: media)
+    island.start(preferences: preferences, status: current, media: media)
+    old.onOutputChange(output)
+    #expect(island.hud == nil)
+    current.onOutputChange(output)
+    #expect(island.hud != nil)
+    island.stop()
+    current.onOutputChange(output)
+    #expect(island.hud == nil && !island.hudExpiry.pending)
 }

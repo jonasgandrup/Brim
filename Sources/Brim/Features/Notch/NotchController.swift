@@ -55,7 +55,7 @@ final class NotchController {
     // MARK: Feedback
 
     var feedback: IslandFeedback?
-    @ObservationIgnored var feedbackTask: Task<Void, Never>?
+    let feedbackExpiry = MainActorDelay()
     @ObservationIgnored var screenshotTask: Task<Void, Never>?
     var hud: IslandHUD?
     let hudExpiry = MainActorDelay()
@@ -79,11 +79,8 @@ final class NotchController {
         preparingHover && !expanded && displayedTab == .music && feedback == nil && !dropTargeted
     }
     private let notifications = IslandNotifications()
-    private var keyMonitor: Any?
-    @ObservationIgnored private var globalMouseMonitor: Any?
-    @ObservationIgnored private(set) var globalMouseEvents: NSEvent.EventTypeMask = []
-    private var localMouseMonitor: Any?
-    private var pressureMonitor: Any?
+    private let monitors = IslandEventMonitors()
+    var globalMouseEvents: NSEvent.EventTypeMask { monitors.mouseEvents }
     /// Hands the keys borrowed for a keyboard session back, even if the island stays open under a resting pointer.
     let keyRelease = MainActorDelay()
     private(set) var preferences: Preferences?
@@ -157,7 +154,7 @@ final class NotchController {
         presentationChanged()
     }
     private func presentationChanged() {
-        toolOpenTask?.cancel(); pendingTool = nil
+        toolRequests.cancel()
         dwell.cancel()
         if presentationMode {
             expanded = false
@@ -225,13 +222,12 @@ final class NotchController {
     /// Opened from the keyboard, the island takes ←, →, Return, Space and Escape until it closes, without
     /// activating Brim or taking focus from the app you're in.
     let keys = IslandKeys()
-    var toolOpenTask: Task<Void, Never>?
-    /// A tool asked for while the island was away (tucked into the camera, or the Mac locked), opened when it's back.
-    @ObservationIgnored var pendingTool: (tool: ToolShortcuts.Tool, fromKeyboard: Bool, at: TimeInterval)?
+    let toolRequests = IslandToolRequests()
 
     // MARK: Lifecycle
 
     func start(preferences: Preferences, status: SystemStatus, media: MediaService, onOpenSettings: @escaping () -> Void = {}) {
+        if self.status !== status { disconnectStatus() }
         self.preferences = preferences; self.status = status; self.media = media; self.onOpenSettings = onOpenSettings
         status.onPowerSample = { [weak self] sample in self?.receivePower(sample) }
         receivePower(PowerSample(percent: status.battery, externalPower: status.externalPower))
@@ -340,45 +336,45 @@ final class NotchController {
             guard let self, self.previewPointer == nil else { return }
             // Nothing about routing changes while moving within the open
             // pane. Boundary, drag and resize events still use the full path.
-            if let point, self.expanded, self.pointerInside, self.resizeAnchor == nil,
+            let point = point ?? NSEvent.mouseLocation
+            if self.expanded, self.pointerInside, self.resizeAnchor == nil,
                !self.fileDragActive, !self.dropTargeted, self.availability == .ready,
                self.pointerRegion(for: .expanded, hasBubble: false)?.contains(point) == true { return }
             self.updateInteraction(at: point)
         }
-        let mouseEvents: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .leftMouseDragged, .leftMouseUp]
-        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: mouseEvents.union([.mouseMoved, .scrollWheel])) { [weak self] event in
-            let used = MainActor.assumeIsolated { () -> Bool in
-                guard let self else { return false }
-                // The edge sensor reports entry and the panel reports movement. Other
-                // windows only need to track a pointer already interacting with us.
-                let onPanel = self.panel != nil && event.window === self.panel
-                if event.type == .mouseMoved {
-                    if onPanel && self.pointer.edge != nil { return false }
-                    if !onPanel && !self.tracksPointerContinuously { return false }
-                }
-                if event.type == .scrollWheel && !onPanel { return false }
-                let location = event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
-                if event.type == .scrollWheel, self.handleScroll(event, at: location) { return true }
-                self.trackMouseEvent(event)
-                if event.type == .leftMouseDown || event.type == .rightMouseDown, self.clickDismisses(at: location) { self.setExpanded(false) }
-                return false
-            }
-            return used ? nil : event
-        }
-        pressureMonitor = NSEvent.addLocalMonitorForEvents(matching: .pressure) { [weak self] event in
-            MainActor.assumeIsolated { self?.receivePressure(event) }
-            return event
-        }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            let handled = MainActor.assumeIsolated {
-                if self?.shelf.actions.previewVisible == true { return false }
-                // Only the island's own: Escape in a Brim dialog (Rename, a save panel) is that dialog's.
-                if event.keyCode == 53, self?.expanded == true, event.window === self?.panel { self?.setExpanded(false); return true }
-                return false
-            }
-            return handled ? nil : event
-        }
+        monitors.start { [weak self] event in self?.handleLocalEvent(event) ?? false }
     }
+
+    private func handleLocalEvent(_ event: NSEvent) -> Bool {
+        switch event.type {
+        case .pressure:
+            receivePressure(event)
+            return false
+        case .keyDown:
+            // Dialogs and Quick Look own their Escape key.
+            guard event.keyCode == 53, expanded, let panel, event.window === panel,
+                  !shelf.actions.previewVisible else { return false }
+            setExpanded(false)
+            return true
+        case .mouseMoved:
+            // The edge sensor reports entry and the panel reports movement.
+            let onPanel = panel != nil && event.window === panel
+            if onPanel ? pointer.edge != nil : !tracksPointerContinuously { return false }
+        case .scrollWheel:
+            guard let panel, event.window === panel else { return false }
+            if handleScroll(event, at: panel.convertPoint(toScreen: event.locationInWindow)) { return true }
+        default: break
+        }
+        if expanded && (event.type == .leftMouseDown || event.type == .rightMouseDown) {
+            let location = event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
+            trackMouseEvent(event)
+            if clickDismisses(at: location) { setExpanded(false) }
+        } else {
+            trackMouseEvent(event)
+        }
+        return false
+    }
+
     private func clickDismisses(at location: CGPoint) -> Bool {
         // While the smoke test drives the island, a real click somewhere else on this Mac isn't meant for it.
         expanded && previewPointer == nil && !shelf.systemUIActive && systemMenuDepth == 0 && !containsPointer(location)
@@ -396,34 +392,17 @@ final class NotchController {
                                    expansion: mode == .expanded ? expansion : .pane(),
                                    hasBubble: mode == .compact && hasBubble())
     }
-    /// Other apps' clicks only matter for opening the bare notch or dismissing an open panel.
-    /// Drag tracking belongs exclusively to Files. A compact player needs neither monitor.
-    static func mouseEvents(files: Bool, expanded: Bool, bareNotch: Bool) -> NSEvent.EventTypeMask {
-        var events: NSEvent.EventTypeMask = []
-        if files { events.formUnion([.leftMouseDown, .leftMouseDragged, .leftMouseUp]) }
-        if expanded { events.formUnion([.leftMouseDown, .rightMouseDown, .leftMouseUp]) }
-        if bareNotch { events.insert(.leftMouseDown) }
-        return events
-    }
-
     private func monitorMouse(_ events: NSEvent.EventTypeMask) {
         guard events != globalMouseEvents else { return }
-        if let globalMouseMonitor { NSEvent.removeMonitor(globalMouseMonitor) }
-        globalMouseMonitor = nil
-        globalMouseEvents = events
         if !events.contains(.leftMouseDragged) {
             dragPollTimer?.invalidate(); dragPollTimer = nil
             if fileDragActive { fileDragActive = false; dropTargeted = false }
         }
-        guard !events.isEmpty else { return }
-        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: events) { [weak self] event in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                if event.type == .leftMouseDown || event.type == .rightMouseDown {
-                    if self.expanded && self.clickDismisses(at: NSEvent.mouseLocation) { self.setExpanded(false) }
-                }
-                self.trackMouseEvent(event)
-            }
+        monitors.monitor(events) { [weak self] event in
+            guard let self else { return }
+            if self.expanded, event.type == .leftMouseDown || event.type == .rightMouseDown,
+               self.clickDismisses(at: NSEvent.mouseLocation) { self.setExpanded(false) }
+            self.trackMouseEvent(event)
         }
     }
 
@@ -440,7 +419,7 @@ final class NotchController {
         pointer.updateClearance(at: point, layout: layout, displayFrame: displayFrame,
                                 eligible: eligible, hasBubble: eligible && hasBubble, readItems: menuBarItemsReader)
         let mode = resolvePresentation(current)
-        monitorMouse(listening ? Self.mouseEvents(files: shows(.files), expanded: expanded,
+        monitorMouse(listening ? IslandEventMonitors.mouseEvents(files: shows(.files), expanded: expanded,
                      bareNotch: mode == .hidden && idleHoverAllowed) : [])
         if mode != .hidden { mountIslandIfNeeded() }
         windowHost.update(mode, hideImmediately: availability.hideImmediately)
@@ -464,10 +443,16 @@ final class NotchController {
         // Only an island on screen has anything to tuck away when the desktop slides.
         desktopMotion.setWanted(!availability.hideImmediately && (mode != .hidden || transitioning))
     }
+    private func disconnectStatus() {
+        status?.onPowerSample = { _ in }
+        status?.onOutputChange = { _ in }
+    }
+
     func stop() {
+        disconnectStatus()
         screenshots.stop(); calendar.stop(); transfers.stop()
         bluetooth.stop(); moments.stop(); activities.clear()
-        toolOpenTask?.cancel(); toolOpenTask = nil; pendingTool = nil; keys.stop(); keyRelease.cancel()
+        toolRequests.cancel()
         swipe.begin(over: nil)
         firstOpening.cancel()
         windowHost.detach()
@@ -477,17 +462,13 @@ final class NotchController {
         desktopMotion.stop(); awayReasons = []
         restoreTask?.cancel(); restoreTask = nil
         transitionPhase = .settled; surfaceReveal = 1
-        pane.show(selectedTab)
         pointer.stop()
         dragPollTimer?.invalidate(); dragPollTimer = nil; fileDragActive = false; dropTargeted = false
         dwell.cancel(); hudExpiry.cancel(); hud = nil
         expanded = false; pointerInside = false; suspended = false; dwell.left()
+        pane.reset(to: selectedTab)
         notifications.stop()
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
-        monitorMouse([])
-        if let localMouseMonitor { NSEvent.removeMonitor(localMouseMonitor) }
-        if let pressureMonitor { NSEvent.removeMonitor(pressureMonitor) }
-        keyMonitor = nil; localMouseMonitor = nil; pressureMonitor = nil
+        monitors.stop()
     }
     /// Turning the island off stops its clock tools. A paused stopwatch keeps its laps.
     /// Quitting only stops the island, so a timer picks up again on relaunch.
@@ -522,6 +503,7 @@ final class NotchController {
         dwell.cancelOpening(); dwell.left()
         pointer.reset()
         expanded = false; pointerInside = false
+        pane.reset(to: selectedTab)
         guard let preferences, status != nil, media != nil, preferences.notchEnabled, let screen = windowHost.targetScreen(for: preferences) else {
             // No display to show on: nothing should go on hit-testing or listening for the one that went away.
             return
