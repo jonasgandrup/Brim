@@ -1,10 +1,13 @@
 import SwiftUI
-import ServiceManagement
 
 /// Laid out like System Settings: a sidebar of colored icons and grouped forms with a header per page.
 struct SettingsView: View {
     let model: BrimAppModel
     private var preferences: Preferences { model.preferences }
+    private var loginBinding: Binding<Bool> {
+        Binding(get: { model.login.status?.enabled ?? false }, set: { model.login.setEnabled($0) })
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             SettingsSidebar(model: model)
@@ -59,9 +62,9 @@ struct SettingsView: View {
         levelSection
         Section {
             welcomeToggle(SettingsPage.switcher.symbol, SettingsPage.switcher.tint, "Window Switcher", "Every window, with a preview, on ⌘ Tab.", binding(\.switcherEnabled))
-            Toggle(isOn: Binding(get: { model.loginEnabled }, set: { model.setLogin($0) })) {
+            Toggle(isOn: loginBinding) {
                 Label { SettingsLabel(title: "Open at Login", detail: "Ready when your Mac is.") } icon: { SettingsIcon(symbol: "power", tint: .gray, size: 26) }
-            }
+            }.disabled(model.login.status == nil)
         } footer: {
             // In the footer, so the page's one action stands on its own instead of in a box.
             VStack(alignment: .leading, spacing: 16) {
@@ -134,9 +137,9 @@ struct SettingsView: View {
             }
         }
         Section {
-            Toggle(isOn: Binding(get: { model.loginEnabled }, set: { model.setLogin($0) })) {
+            Toggle(isOn: loginBinding) {
                 SettingsLabel(title: "Open at Login", detail: "Ready when your Mac is.")
-            }
+            }.disabled(model.login.status == nil)
             Picker(selection: binding(\.menuBarStatus)) {
                 ForEach(MenuBarStatus.allCases) { Text($0.title).tag($0) }
             } label: {
@@ -157,7 +160,7 @@ struct SettingsView: View {
             }
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
-                if let message = model.loginMessage { Footnote(text: .verbatim(message), symbol: "exclamationmark.circle") }
+                if let message = model.login.message { Footnote(text: .verbatim(message), symbol: "exclamationmark.circle") }
                 Footnote(text: "No accounts. No cloud. Your settings and calibration stay on this Mac.", symbol: "lock.shield")
             }
         }

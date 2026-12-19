@@ -1,6 +1,5 @@
 import SwiftUI
 import AppKit
-import ServiceManagement
 
 @main
 @MainActor
@@ -32,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if AppEnvironment.printsLidDiagnostics {
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(2))
+                await model.login.waitForInitialStatus()
                 model.permissions.refresh()
                 let values: [String: Any] = ["screenRecording": model.permissions.screenRecording, "captureWorks": await PermissionService.captureWorks(),
                     "screenRecordingPreflight": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted(),
@@ -39,7 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     "foldEnabled": model.preferences.lidEffectEnabled,
                     "hingeStatus": model.lid.status, "angle": model.lid.angle as Any? ?? NSNull(),
                     "referenceAngle": model.lid.referenceAngle as Any? ?? NSNull(),
-                    "readiness": model.lidFoldReadiness.message, "captureCheck": model.lid.captureCheck.title, "launchAtLogin": model.loginEnabled]
+                    "readiness": model.lidFoldReadiness.message, "captureCheck": model.lid.captureCheck.title, "launchAtLogin": model.login.status?.enabled ?? false]
                 if let data = try? JSONSerialization.data(withJSONObject: values, options: [.prettyPrinted, .sortedKeys]),
                    let text = String(data: data, encoding: .utf8) { print(text) }
                 NSApp.terminate(nil)
@@ -106,10 +106,9 @@ final class BrimAppModel {
             if settingsWindow?.isVisible == true { refreshSettingsPage() }
         }
     }
-    /// A Island sub-page, or nil for the page itself.
+    /// An Island sub-page, or nil for the page itself.
     var islandSection: IslandSection?
-    var loginEnabled = false
-    var loginMessage: String?
+    let login = LoginItem()
     private(set) var settingsWindow: BrimSettingsWindow?
     private(set) var scaleWindow: NSWindow?
     @ObservationIgnored private var activationObserver: NSObjectProtocol?
@@ -125,7 +124,7 @@ final class BrimAppModel {
                 if self.preferences.lidEffectEnabled { self.lid.verifyDesktopCapture() }
                 if self.preferences.switcherEnabled { self.switcher.configure(preferences: self.preferences) }
                 if self.preferences.calendarPreview { self.notch.calendar.recheckAccess() }
-                if self.settingsWindow?.isVisible == true && self.page.showsLogin { self.refreshLogin() }
+                if self.settingsWindow?.isVisible == true && self.page.showsLogin { self.login.refresh() }
             }
         }
     }
@@ -135,7 +134,7 @@ final class BrimAppModel {
     }
 
     private func refreshSettingsPage() {
-        if page.showsLogin { refreshLogin() }
+        if page.showsLogin { login.refresh() }
         if page.showsPermissions { permissions.refresh() }
     }
 
@@ -143,7 +142,7 @@ final class BrimAppModel {
         guard !active else { return }
         active = true
         preferences.applyAppearance()
-        if AppEnvironment.printsLidDiagnostics { refreshLogin() }
+        if AppEnvironment.printsLidDiagnostics { login.refresh() }
         observeServices()
         apply()
     }
@@ -220,7 +219,12 @@ final class BrimAppModel {
     }
     func openSettings(page: SettingsPage? = nil) {
         if let page { self.page = page }
-        if settingsWindow?.isVisible != true { refreshSettingsPage() }
+        // A hidden window keeps its last status. App activation rechecks
+        // changes made in System Settings without blocking a warm reopen.
+        if settingsWindow?.isVisible != true {
+            if self.page.showsLogin && login.status == nil { login.refresh() }
+            if self.page.showsPermissions { permissions.refresh() }
+        }
         if settingsWindow == nil {
             let window = BrimSettingsWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 690), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
             window.title = String(localized: "Brim Settings"); window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
@@ -239,6 +243,7 @@ final class BrimAppModel {
             }
             settingsWindow = window
             Task { @MainActor [weak self, weak window] in
+                await self?.login.waitForInitialStatus()
                 guard window?.isVisible == true else { return }
                 self?.notch.prepareIslandSurface()
             }
@@ -269,18 +274,5 @@ final class BrimAppModel {
         process.arguments = ["-c", "for attempt in 1 2 3 4 5 6 7 8 9 10; do /bin/kill -0 \"$1\" 2>/dev/null || exec /usr/bin/open -n \"$2\" --args --reopen-settings \"$3\"; /bin/sleep 0.2; done", "brim-relaunch", String(ProcessInfo.processInfo.processIdentifier), Bundle.main.bundleURL.path, page.rawValue]
         try process.run()
         NSApp.terminate(nil)
-    }
-    func setLogin(_ enabled: Bool) {
-        do {
-            if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-            refreshLogin()
-            if SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
-        } catch { refreshLogin(error: error.localizedDescription) }
-    }
-    /// Read back on every return to Brim too, so approving in System Settings clears the note asking for it.
-    private func refreshLogin(error: String? = nil) {
-        let status = SMAppService.mainApp.status
-        loginEnabled = status == .enabled
-        loginMessage = error ?? (status == .requiresApproval ? String(localized: "Approve Brim in System Settings → General → Login Items.") : nil)
     }
 }

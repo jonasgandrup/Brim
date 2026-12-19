@@ -53,6 +53,9 @@ def prepare(root, ref):
         #if DEBUG
         if AppEnvironment.isSmokeTest {""")
     (source / "AppMeasurements.swift").write_bytes((HERE / "AppMeasurements.swift").read_bytes())
+    if (source / "App/LoginItem.swift").exists():
+        replace(root / "build.sh", "\nswift build --disable-sandbox --build-system native --cache-path",
+                "\nswift build -Xswiftc -DASYNC_LOGIN_ITEM --disable-sandbox --build-system native --cache-path")
     if ref == BASE:
         # The unmodified setter crashes Swift 6.3.3 IRGen. This is the entire
         # compatibility change from 39c6a92, also present in both newer apps.

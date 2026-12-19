@@ -64,14 +64,14 @@ import AppKit
         }
         try await idle("background", model: model, settle: .seconds(4))
         try await idle("settled", model: model, settle: .zero)
-        let first = showSettings(model)
+        let first = await showSettings(model)
         try await Task.sleep(for: .seconds(1))
         model.settingsWindow?.close()
         try await Task.sleep(for: .seconds(1))
-        let reopen = showSettings(model)
+        let reopen = await showSettings(model)
         model.settingsWindow?.close()
         try await idle("after_close", model: model, settle: .seconds(18))
-        let later = showSettings(model)
+        let later = await showSettings(model)
         model.settingsWindow?.close()
         try await Task.sleep(for: .milliseconds(500))
         let expand = expandIsland(model)
@@ -115,10 +115,21 @@ import AppKit
         return expand
     }
 
-    private static func showSettings(_ model: BrimAppModel) -> Double {
+    // Older builds query the login item synchronously before showing the window.
+    private static func waitForSettingsControls(_ model: BrimAppModel) async {
+        #if ASYNC_LOGIN_ITEM
+        if model.page.showsLogin {
+            await model.login.waitForInitialStatus()
+            precondition(model.login.status != nil)
+        }
+        #endif
+    }
+
+    private static func showSettings(_ model: BrimAppModel) async -> Double {
         let start = DispatchTime.now().uptimeNanoseconds
         model.openSettings()
         precondition(model.settingsWindow?.isVisible == true)
+        await waitForSettingsControls(model)
         model.settingsWindow?.displayIfNeeded()
         return Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
     }
@@ -127,6 +138,7 @@ import AppKit
         guard let window = model.settingsWindow, window.isVisible, let screen = model.notch.displayFrame else {
             fatalError("Expected settings and island on the test display")
         }
+        await waitForSettingsControls(model)
         window.displayIfNeeded()
         FileHandle.standardOutput.write(Data("SETTINGS_READY\n".utf8))
         try await Task.sleep(for: .milliseconds(500))
