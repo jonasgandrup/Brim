@@ -28,6 +28,22 @@ class ComparisonTests(unittest.TestCase):
         _, flags = self.results(metric, [24, 25], [29, 30])
         self.assertEqual(flags, ["/".join(metric)])
 
+    def test_transition_stall_after_repeated_opens(self):
+        metric = ("island-memory", "transition_gap_ms")
+        _, flags = self.results(metric, [17, 18], [58, 61])
+        self.assertEqual(flags, ["/".join(metric)])
+
+    def test_large_shelf_and_bookmark_regressions(self):
+        for name in ("shelf_add_1000", "shelf_select_20_of_1000", "bookmark_edit_100"):
+            with self.subTest(name=name):
+                _, flags = self.results(("suite", name), [6, 7, 9], [20, 22, 23])
+                self.assertEqual(flags, ["suite/" + name])
+
+    def test_incomplete_pairs_do_not_pass(self):
+        for after in ([], [float("nan")], [float("inf")], [-1], [1, 2]):
+            with self.subTest(after=after), self.assertRaises(ValueError):
+                self.results(("startup-only", "background_ready_ms"), [1], after)
+
     def test_memory_growth_with_outlier(self):
         metric = ("idle", "settled_with_helpers_MiB")
         summary, flags = self.results(metric, [16, 16, 100], [21, 21, 21])

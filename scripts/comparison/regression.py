@@ -2,6 +2,7 @@
 """Alternate two release builds on a quiet Mac, checking absolute and relative changes."""
 import argparse
 import json
+import math
 from pathlib import Path
 import platform
 import runpy
@@ -45,9 +46,13 @@ def evaluate(records):
     for (mode, key), (relative, absolute) in LIMITS.items():
         if mode not in records:
             continue
-        before, after = [statistics.median(r[key] for r in records[mode][label])
-                         for label in ("before", "after")]
         metric = mode + "/" + key
+        samples = [[r[key] for r in records[mode][label]] for label in ("before", "after")]
+        if not samples[0] or len(samples[0]) != len(samples[1]):
+            raise ValueError(f"Incomplete pairs for {metric}")
+        if any(not math.isfinite(value) or value < 0 for group in samples for value in group):
+            raise ValueError(f"Invalid measurement for {metric}")
+        before, after = map(statistics.median, samples)
         summary[metric] = [before, after]
         if after - before > max(absolute, relative * before):
             failures.append(metric)

@@ -674,7 +674,21 @@ private func alarmDefaults(saved: Date, repeating: AlarmRepeat) throws -> (UserD
     let shelf = ClipboardShelf()
     shelf.attach(store)
     #expect(shelf.add(.text("New")))
-    #expect(shelf.pins.map(\.payload) == [.text("New"), original.payload])
+    #expect(shelf.pins.map(\.payload) == [original.payload, .text("New")])
     shelf.persistence = nil
     #expect(!FileManager.default.fileExists(atPath: directory.path))
+}
+
+@Test @MainActor func unreadableClipboardIndexSurvivesImmediateDetach() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let store = ClipboardPinStore(directory: directory)
+    defer { store.erase() }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    let index = directory.appendingPathComponent("pins.json")
+    let bytes = Data("damaged index".utf8)
+    try bytes.write(to: index)
+    let shelf = ClipboardShelf()
+    shelf.attach(store)
+    shelf.persistence = nil
+    #expect(try Data(contentsOf: index) == bytes)
 }

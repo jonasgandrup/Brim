@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import Brim
 
-@Test @MainActor func delayedCallbacksCanReplaceCancelAndReschedule() async {
+@Test(.timeLimit(.minutes(1))) @MainActor func delayedCallbacksCanReplaceCancelAndReschedule() async {
     let delay = MainActorDelay()
     let finished = AsyncStream<Void>.makeStream()
     var events = [Int]()
@@ -43,7 +43,7 @@ import Testing
     #expect(mounts == 3 && !hover.preparing)
 }
 
-@Test @MainActor func mediaBurstsLeaveExactlyOnePendingRead() async {
+@Test(.timeLimit(.minutes(1))) @MainActor func mediaBurstsLeaveExactlyOnePendingRead() async {
     let queue = MediaReadQueue()
     var count = 0
     queue.start {
@@ -59,7 +59,7 @@ import Testing
     #expect(count == 2 && !queue.running && !queue.pending)
 }
 
-@Test @MainActor func cancelledMediaReadCannotClearItsReplacement() async {
+@Test(.timeLimit(.minutes(1))) @MainActor func cancelledMediaReadCannotClearItsReplacement() async {
     let queue = MediaReadQueue()
     let entered = AsyncStream<Void>.makeStream()
     let release = AsyncStream<Void>.makeStream()
@@ -83,7 +83,7 @@ import Testing
     #expect(oldReturned && !queue.running && !queue.pending)
 }
 
-@Test @MainActor func shelfReadPreservesAnOptionalFailureForEarlyEdits() async {
+@Test(.timeLimit(.minutes(1))) @MainActor func shelfReadPreservesAnOptionalFailureForEarlyEdits() async {
     let ready = AsyncStream<Void>.makeStream()
     let read = ShelfRead<Int?>(load: { nil }) { result in
         #expect(result.value() == nil)
@@ -118,4 +118,13 @@ import Testing
     let expected = urls.enumerated().compactMap { $0.offset.isMultiple(of: 3) ? $0.element : nil }
     for url in expected { try Data().write(to: url) }
     #expect(await ShelfFile.accessible(urls) == expected)
+}
+
+@Test @MainActor func releasingADelayCancelsItsCallback() async {
+    var delay: MainActorDelay? = MainActorDelay()
+    weak var owner = delay
+    delay?.schedule(after: .zero) { Issue.record("Callback outlived its owner") }
+    delay = nil
+    #expect(owner == nil)
+    await Task.yield()
 }
