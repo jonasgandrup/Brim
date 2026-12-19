@@ -3,11 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import ImageIO
 
-struct ClipboardPin: Identifiable, Equatable {
-    enum Payload: Equatable { case text(String), link(URL), image(Data) }
-    let id: UUID
-    let payload: Payload
-    init(id: UUID = UUID(), payload: Payload) { self.id = id; self.payload = payload }
+extension ClipboardPin {
     var title: String {
         switch payload {
         case .text(let text): String(text.prefix(120))
@@ -32,10 +28,7 @@ struct ClipboardPin: Identifiable, Equatable {
     }
 }
 
-/// Pinned clips on disk: a small index plus one PNG per image pin, in a folder only Brim uses.
-/// Text and links are only written here because you pinned them.
-struct ClipboardPinStore: Sendable {
-    let directory: URL
+extension ClipboardPinStore {
     static var standard: ClipboardPinStore? {
         // The smoke test renders and clears pins; it never sees or touches the real ones.
         guard !AppEnvironment.isSmokeTest else { return nil }
@@ -43,50 +36,6 @@ struct ClipboardPinStore: Sendable {
             // Still under the app's old name, so pins saved before the rename stay where they are.
             .map { ClipboardPinStore(directory: $0.appendingPathComponent("Sense/Clipboard Pins", isDirectory: true)) }
     }
-    private var index: URL { directory.appendingPathComponent("pins.json") }
-    private struct Entry: Codable { let id: UUID; let kind: String; let value: String }
-
-    func save(_ pins: [ClipboardPin]) throws {
-        let manager = FileManager.default
-        try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        var entries: [Entry] = []
-        var images: Set<String> = []
-        for pin in pins {
-            switch pin.payload {
-            case .text(let text): entries.append(Entry(id: pin.id, kind: "text", value: text))
-            case .link(let url): entries.append(Entry(id: pin.id, kind: "link", value: url.absoluteString))
-            case .image(let data):
-                let name = pin.id.uuidString + ".png"
-                images.insert(name)
-                let file = directory.appendingPathComponent(name)
-                // Images never change once pinned, so each is written only once.
-                if !manager.fileExists(atPath: file.path) { try data.write(to: file, options: .atomic) }
-                entries.append(Entry(id: pin.id, kind: "image", value: name))
-            }
-        }
-        try JSONEncoder().encode(entries).write(to: index, options: .atomic)
-        for name in (try? manager.contentsOfDirectory(atPath: directory.path)) ?? [] where name.hasSuffix(".png") && !images.contains(name) {
-            try? manager.removeItem(at: directory.appendingPathComponent(name))
-        }
-    }
-    /// nil when there is an index Brim can't read, so nothing is saved over it and its images stay.
-    func load() -> [ClipboardPin]? {
-        guard let data = try? Data(contentsOf: index) else { return FileManager.default.fileExists(atPath: index.path) ? nil : [] }
-        guard let entries = try? JSONDecoder().decode([Entry].self, from: data) else { return nil }
-        return entries.compactMap { entry in
-            switch entry.kind {
-            case "text": return ClipboardPin(id: entry.id, payload: .text(entry.value))
-            case "link": return URL(string: entry.value).map { ClipboardPin(id: entry.id, payload: .link($0)) }
-            case "image":
-                // Only a plain file name inside the store; never follow a path out of it.
-                // Mapped, not read: the image stays on disk until it's copied or dragged out.
-                guard !entry.value.contains("/"), let image = try? Data(contentsOf: directory.appendingPathComponent(entry.value), options: .alwaysMapped) else { return nil }
-                return ClipboardPin(id: entry.id, payload: .image(image))
-            default: return nil
-            }
-        }
-    }
-    func erase() { try? FileManager.default.removeItem(at: directory) }
 }
 
 @MainActor @Observable final class ClipboardShelf {
@@ -96,8 +45,11 @@ struct ClipboardPinStore: Sendable {
     private(set) var pins: [ClipboardPin] = [] {
         didSet {
             guard pins != oldValue else { return }
-            try? persistence?.save(pins)
-            let ids = Set(pins.map(\.id)); thumbnails = thumbnails.filter { ids.contains($0.key) }
+            if let store { writer.save(pins, to: store) }
+            if !thumbnails.isEmpty {
+                let ids = Set(pins.lazy.map(\.id))
+                thumbnails = thumbnails.filter { ids.contains($0.key) }
+            }
         }
     }
     /// Small previews of image pins, made once rather than decoding the full image on every redraw.
@@ -112,28 +64,53 @@ struct ClipboardPinStore: Sendable {
         return thumbnail
     }
     @ObservationIgnored private var store: ClipboardPinStore?
-    /// Attach only after loading. An unchanged launch should never create the
-    /// directory, rewrite the index or enumerate PNGs for cleanup.
+    private let writer = ClipboardWriter()
+    @ObservationIgnored private var loading: ShelfRead<[ClipboardPin]?>?
+    func flush() { writer.flush() }
+
     var persistence: ClipboardPinStore? {
         get { store }
         set {
-            guard let next = newValue else {
+            if let next = newValue {
+                attach(next)
+                finishRestore()
+            } else {
+                finishRestore()
+                flush()
                 store?.erase()
                 store = nil
-                return
             }
-            guard store?.directory != next.directory else { return }
-            if pins.isEmpty {
-                guard restore(from: next) else { return }
-            } else {
-                // Persistence was off while new pins were added. Don't replace
-                // an unreadable index if a previous restore failed.
-                guard next.load() != nil else { return }
-                try? next.save(pins)
-            }
-            store = next
         }
     }
+
+    func attach(_ next: ClipboardPinStore) {
+        guard store?.directory != next.directory else { return }
+        if store != nil { flush() }
+        store = next
+        loading = ShelfRead(load: { next.load() }) { [weak self] read in
+            guard let self, self.loading === read else { return }
+            self.finishRestore()
+        }
+    }
+
+    private func finishRestore() {
+        guard let loading, let next = store else { return }
+        self.loading = nil
+        store = nil
+        guard let saved = loading.value() else {
+            Log.shelf.error("Clipboard pins couldn’t be read; leaving them as they are")
+            return
+        }
+        // Never rewrite an untouched index. In-memory edits made while saving
+        // was off win, but only after verifying the existing index is readable.
+        if pins.isEmpty {
+            if !saved.isEmpty { pins = saved }
+        } else {
+            writer.save(pins, to: next)
+        }
+        store = next
+    }
+
     /// Brings back pins saved by an earlier session, without saving over them first. False when the saved pins
     /// can't be read: then the store isn't used, rather than emptied.
     @discardableResult func restore(from store: ClipboardPinStore) -> Bool {
@@ -144,6 +121,7 @@ struct ClipboardPinStore: Sendable {
     }
     var message: String?
     @discardableResult func add(_ payload: ClipboardPin.Payload) -> Bool {
+        finishRestore()
         guard pins.count < 20 else { message = String(localized: "Remove a pin to make room. Clipboard holds 20 pins."); return false }
         guard !pins.contains(where: { $0.payload == payload }) else { message = String(localized: "Already pinned."); return false }
         switch payload {
@@ -196,7 +174,7 @@ struct ClipboardPinStore: Sendable {
         }
     }
     func remove(_ pin: ClipboardPin) { pins.removeAll { $0.id == pin.id } }
-    func clear() { pins.removeAll(); message = nil }
+    func clear() { finishRestore(); pins.removeAll(); message = nil }
     func accept(_ providers: [NSItemProvider]) -> Bool {
         var accepted = false
         for provider in providers {

@@ -232,6 +232,7 @@ final class BrimAppModel {
         // Timers are saved, not cancelled, so a running countdown picks up again after relaunch.
         notch.clock.stop(); notch.countdown.suspend()
         notch.stop(); status.stop(); media.stop()
+        notch.clipboard.flush()
     }
     func openSettings(page: SettingsPage? = nil) {
         if let page { self.page = page }

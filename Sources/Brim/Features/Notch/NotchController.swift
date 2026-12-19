@@ -10,42 +10,23 @@ final class NotchController {
         didSet {
             if !expanded { keys.stop(); clearFeedback() }
             guard expanded != oldValue else { return }
-            paneUnmountTask?.cancel()
             resizeAnchor = nil
-            if expanded { paneMounted = true } else {
-                // Keep the content through the closing animation, then let it go.
-                paneUnmountTask = Task { [weak self] in
-                    try? await Task.sleep(for: .milliseconds(600))
-                    guard !Task.isCancelled, let self, !self.expanded else { return }
-                    self.paneMounted = false
-                }
-            }
+            pane.setExpanded(expanded)
         }
     }
-    /// Whether the open island's content is laid out. Only while open or closing: hidden, a pane would keep redrawing
-    /// its live parts (a timer's ring, a clock) every second for nobody.
-    private(set) var paneMounted = false
-    @ObservationIgnored private var paneUnmountTask: Task<Void, Never>?
+    private let pane = IslandPane()
+    var paneMounted: Bool { pane.mounted }
     let shelf = FileShelf()
-    var selectedTab: IslandTab = .music { didSet { if oldValue != selectedTab { transitionPane() } } }
-    private(set) var displayedTab: IslandTab = .music
-    private(set) var paneOpacity = 1.0
+    var selectedTab: IslandTab = .music {
+        didSet {
+            guard oldValue != selectedTab else { return }
+            pane.show(selectedTab, animated: expanded && !tuckedAway && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        }
+    }
+    var displayedTab: IslandTab { pane.displayed }
+    var paneOpacity: Double { pane.opacity }
     private(set) var surfaceReveal = 1.0
     var systemMenuDepth = 0
-    private var paneTask: Task<Void, Never>?
-    private func transitionPane() {
-        paneTask?.cancel()
-        guard expanded, !tuckedAway, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            displayedTab = selectedTab; paneOpacity = 1; return
-        }
-        withAnimation(.easeOut(duration: 0.07)) { paneOpacity = 0 }
-        paneTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(75))
-            guard !Task.isCancelled, let self else { return }
-            self.displayedTab = self.selectedTab
-            withAnimation(.easeOut(duration: 0.12)) { self.paneOpacity = 1 }
-        }
-    }
     var shelfSelected: Bool {
         get { selectedTab == .files }
         set { selectedTab = newValue ? .files : .music }
@@ -84,12 +65,9 @@ final class NotchController {
     var layout: IslandLayout { windowHost.layout }
     var panel: NSPanel? { windowHost.panel }
     var displayFrame: CGRect? { windowHost.displayFrame }
-    private var collapseTask: Task<Void, Never>?
-    private(set) var quickOpen = false
-    private var hoverTask: Task<Void, Never>? {
-        didSet { if preparingHover { preparingHover = false } }
-    }
+    @ObservationIgnored private lazy var dwell = IslandHover { [weak self] in self?.preparingHover = $0 }
     private var preparingHover = false
+    private(set) var quickOpen = false
     var preparingOverview: Bool {
         preparingHover && !expanded && displayedTab == .music && feedback == nil && !dropTargeted
     }
@@ -114,7 +92,7 @@ final class NotchController {
     var frontApp: String?
     var activitiesDismissed: Bool { activityLifecycle.dismissal.active }
     func dismissActivities() {
-        hoverTask?.cancel(); hoverTask = nil
+        dwell.cancelOpening()
         hudTask?.cancel(); hud = nil
         activityLifecycle.dismissal.dismiss(activityIdentities)
         updateInteraction(scheduleHover: false)
@@ -125,7 +103,7 @@ final class NotchController {
     func clickCompactActivity(_ tab: IslandTab) {
         guard clickOpensApp(tab) else { openCompactActivity(tab); return }
         guard !presentationMode, !recentlyForceClicked else { return }
-        hoverTask?.cancel(); hoverTask = nil
+        dwell.cancelOpening()
         media?.openPlayer()
     }
     /// What the open island's contents measure. Nil until they've been laid out, which means the full island.
@@ -154,7 +132,6 @@ final class NotchController {
     var onOpenSettings: () -> Void = {}
     /// Checked on every mouse move anywhere, so it's only written when it changes: each write redraws the island.
     var pointerInside = false
-    @ObservationIgnored private var hoverIntent = HoverIntent()
     /// Replaces the real pointer location while the smoke test drives the island.
     var previewPointer: CGPoint?
     var suspended = false
@@ -174,13 +151,12 @@ final class NotchController {
     }
     private func presentationChanged() {
         toolOpenTask?.cancel(); pendingTool = nil
-        hoverTask?.cancel(); hoverTask = nil
-        collapseTask?.cancel()
+        dwell.cancel()
         if presentationMode {
             expanded = false
             pointerInside = false
             hudTask?.cancel(); hud = nil
-            paneTask?.cancel(); displayedTab = selectedTab; paneOpacity = 1
+            pane.show(selectedTab)
         }
         updateInteraction(scheduleHover: false)
     }
@@ -311,7 +287,7 @@ final class NotchController {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.systemMenuDepth = max(0, self.systemMenuDepth + delta)
-                    self.collapseTask?.cancel()
+                    self.dwell.collapse.cancel()
                     if self.systemMenuDepth == 0 {
                         self.updateInteraction(scheduleHover: false)
                         if self.expanded && !self.pointerInside { self.collapseAfterDelay() }
@@ -484,7 +460,7 @@ final class NotchController {
             resizeAnchor = nil
             if expanded && !inside { collapseAfterDelay() }
         }
-        if !inside { hoverIntent.left() }
+        if !inside { dwell.left() }
         // The window never resizes. Transparent space outside the animated surface passes through.
         let ignores = mode == .hidden || !inside
         if panel.ignoresMouseEvents != ignores { panel.ignoresMouseEvents = ignores }
@@ -508,11 +484,11 @@ final class NotchController {
         desktopMotion.stop(); awayReasons = []
         restoreTask?.cancel(); restoreTask = nil
         transitionPhase = .settled; surfaceReveal = 1
-        paneTask?.cancel(); displayedTab = selectedTab; paneOpacity = 1
+        pane.show(selectedTab)
         pointer.stop()
         dragPollTimer?.invalidate(); dragPollTimer = nil; fileDragActive = false; dropTargeted = false
-        collapseTask?.cancel(); hoverTask?.cancel(); hoverTask = nil; hudTask?.cancel(); hud = nil
-        expanded = false; pointerInside = false; suspended = false; hoverIntent.left()
+        dwell.cancel(); hudTask?.cancel(); hud = nil
+        expanded = false; pointerInside = false; suspended = false; dwell.left()
         for observer in observers {
             NotificationCenter.default.removeObserver(observer)
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
@@ -547,7 +523,7 @@ final class NotchController {
         guard !observers.isEmpty else { return }
         swipe.begin(over: nil)
         windowHost.detach()
-        hoverTask?.cancel(); hoverTask = nil; hoverIntent.left()
+        dwell.cancelOpening(); dwell.left()
         pointer.reset()
         expanded = false; pointerInside = false
         guard let preferences, status != nil, media != nil, preferences.notchEnabled, let screen = windowHost.targetScreen(for: preferences) else {
@@ -576,10 +552,10 @@ final class NotchController {
         }
     }
     func setExpanded(_ value: Bool, fastApproach: Bool = false) {
-        collapseTask?.cancel(); hoverTask?.cancel(); hoverTask = nil
+        dwell.cancel()
         guard panel != nil, availability == .ready || !value, value != expanded else { return }
         // One SwiftUI animation owns the shape, content and opacity. No NSWindow animator or I/O here.
-        if !value { paneTask?.cancel(); displayedTab = selectedTab; paneOpacity = 1 }
+        if !value { pane.show(selectedTab) }
         if value {
             // Establish the closed geometry before the first expansion animates.
             mountIslandIfNeeded()
@@ -587,52 +563,35 @@ final class NotchController {
         }
         // A section that was turned off can't be opened; go to what's happening instead.
         if value && !shows(selectedTab) { selectedTab = contextTab() }
-        if !value { hoverIntent.spend() } else { activityLifecycle.dismissal.reset() }
+        if !value { dwell.spend() } else { activityLifecycle.dismissal.reset() }
         quickOpen = value && fastApproach
         expanded = value
         updateInteraction(scheduleHover: false)
     }
     func hover(_ inside: Bool, at point: CGPoint? = nil) {
         if pointerInside != inside { pointerInside = inside }
-        collapseTask?.cancel()
+        dwell.collapse.cancel()
         guard inside else {
-            hoverTask?.cancel(); hoverTask = nil
+            dwell.cancelOpening()
             if expanded { collapseAfterDelay(seconds: resizeAnchor == nil ? 0.06 : 0.9) }
             return
         }
         // A held button means a selection or a dragged tab that happens to pass by, not a pause on the island.
         guard availability == .ready, systemMenuDepth == 0, preferences?.hoverToExpand == true, !expanded, NSEvent.pressedMouseButtons == 0 else {
-            hoverTask?.cancel(); hoverTask = nil
+            dwell.cancelOpening()
             return
         }
-        guard hoverIntent.moved(to: point ?? previewPointer ?? NSEvent.mouseLocation) else { return }
-        hoverTask?.cancel()
-        // Measure the dwell from pointer entry. A cold host can spend much
-        // of this interval on its first layout before the task can start.
-        let deadline = ContinuousClock.now + hoverIntent.delay
-        let fast = hoverIntent.fastApproach
-        let target = contextTab(at: point ?? previewPointer ?? NSEvent.mouseLocation)
-        // Prepare the first view during the hover dwell instead of making
-        // the opening animation wait for SwiftUI after the dwell has elapsed.
-        prepareIslandSurface()
-        hoverTask = Task { [weak self] in
-            // Only prepare a likely overview after the pointer has settled.
-            // Other panes can register observers or start work on appearance.
-            if target == .music {
-                do { try await Task.sleep(until: deadline - .milliseconds(130), clock: .continuous) }
-                catch { return }
-                if let self, self.pointerInside, !self.expanded, self.availability == .ready,
-                   self.systemMenuDepth == 0, NSEvent.pressedMouseButtons == 0, !self.paneMounted {
-                    self.preparingHover = true
-                }
-            }
-            try? await Task.sleep(until: deadline, tolerance: .milliseconds(2), clock: .continuous)
-            guard !Task.isCancelled, let self else { return }
-            self.hoverTask = nil
+        let location = point ?? previewPointer ?? NSEvent.mouseLocation
+        dwell.moved(to: location, target: { contextTab(at: location) }, mount: prepareIslandSurface) { [weak self] in
+            guard let self else { return false }
+            return self.pointerInside && !self.expanded && self.availability == .ready &&
+                self.systemMenuDepth == 0 && NSEvent.pressedMouseButtons == 0 && !self.paneMounted
+        } open: { [weak self] target, fast in
+            guard let self else { return }
             let point = self.previewPointer ?? NSEvent.mouseLocation
             guard !self.expanded, self.availability == .ready, self.systemMenuDepth == 0, self.preferences?.hoverToExpand == true,
                   NSEvent.pressedMouseButtons == 0, self.containsPointer(point), self.contextTab(at: point) == target else {
-                self.hoverIntent.left()
+                self.dwell.left()
                 return
             }
             self.selectActivity(target)
@@ -640,10 +599,8 @@ final class NotchController {
         }
     }
     func collapseAfterDelay(seconds: Double = 0.06) {
-        collapseTask?.cancel()
-        collapseTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled, let self, !self.pointerInside, !self.dropTargeted, !self.shelf.systemUIActive,
+        dwell.collapse.schedule(after: .seconds(seconds)) { [weak self] in
+            guard let self, !self.pointerInside, !self.dropTargeted, !self.shelf.systemUIActive,
                   self.media?.holdingScrubber != true, self.systemMenuDepth == 0 else { return }
             self.setExpanded(false)
         }
@@ -661,9 +618,8 @@ final class NotchController {
         else if !away, wasAway, awayReasons.isEmpty { growOut(after: settle) }
     }
     private func tuckIn() {
-        restoreTask?.cancel(); collapseTask?.cancel()
-        hoverTask?.cancel(); hoverTask = nil
-        paneTask?.cancel(); displayedTab = selectedTab; paneOpacity = 1
+        restoreTask?.cancel(); dwell.cancel()
+        pane.show(selectedTab)
         transitionPhase = .tucked
         expanded = false; pointerInside = false
         // The hidden presentation retracts into the camera with its usual animation; the window leaves after.

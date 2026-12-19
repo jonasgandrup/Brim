@@ -579,6 +579,7 @@ private func alarmDefaults(saved: Date, repeating: AlarmRepeat) throws -> (UserD
     empty.persistence = store
     #expect(!FileManager.default.fileExists(atPath: dir.path))
     empty.add(.text("saved"))
+    empty.flush()
     let index = dir.appendingPathComponent("pins.json")
     // An atomic save replaces the file. A hard link keeps its original inode alive.
     let link = dir.appendingPathComponent("initial")
@@ -591,6 +592,7 @@ private func alarmDefaults(saved: Date, repeating: AlarmRepeat) throws -> (UserD
     shelf.persistence = nil
     shelf.add(.text("in memory"))
     shelf.persistence = store
+    shelf.flush()
     #expect(store.load() == shelf.pins)
 }
 
@@ -630,4 +632,49 @@ private func alarmDefaults(saved: Date, repeating: AlarmRepeat) throws -> (UserD
     let copy = FileShelf()
     copy.persistence = defaults
     #expect(copy.files == shelf.files)
+}
+
+@Test @MainActor func editingDuringShelfRestoreKeepsSavedOrderAndHonorsClear() async throws {
+    let suite = "BrimTests.Restore." + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = root.appendingPathComponent("first"), last = root.appendingPathComponent("last")
+    try Data().write(to: first)
+    try Data().write(to: last)
+    let seed = FileShelf()
+    seed.persistence = defaults
+    seed.add([first])
+    let shelf = FileShelf()
+    shelf.attach(defaults)
+    #expect(shelf.add([first, last]) == 1)
+    #expect(shelf.files.map(\.url) == [first, last].map(\.standardizedFileURL))
+    shelf.select([first, last])
+    try FileManager.default.removeItem(at: first)
+    await shelf.checkSelection()
+    #expect(shelf.menuSelection == [last.standardizedFileURL])
+    shelf.select([first])
+    await shelf.checkSelection()
+    #expect(shelf.menuSelection.isEmpty)
+    let clearing = FileShelf()
+    clearing.attach(defaults)
+    clearing.clear()
+    await Task.yield()
+    #expect(clearing.files.isEmpty && defaults.object(forKey: FileShelf.storageKey) == nil)
+}
+
+@Test @MainActor func clipboardRestoreAndEraseAreOrderedWithEdits() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let store = ClipboardPinStore(directory: directory)
+    defer { store.erase() }
+    let original = ClipboardPin(payload: .text("Saved"))
+    try store.save([original])
+    let shelf = ClipboardShelf()
+    shelf.attach(store)
+    #expect(shelf.add(.text("New")))
+    #expect(shelf.pins.map(\.payload) == [.text("New"), original.payload])
+    shelf.persistence = nil
+    #expect(!FileManager.default.fileExists(atPath: directory.path))
 }

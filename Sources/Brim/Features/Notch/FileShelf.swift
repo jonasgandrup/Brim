@@ -9,6 +9,7 @@ final class FileShelf {
         didSet {
             guard files != oldValue else { return }
             cachedPositions = nil
+            invalidateSelection()
             save()
         }
     }
@@ -27,28 +28,58 @@ final class FileShelf {
     /// When set, the shelf remembers its files across relaunches as bookmarks (references that follow a
     /// moved or renamed file), never as copies. Clearing it forgets the saved list.
     @ObservationIgnored private var attachedDefaults: UserDefaults?
+    @ObservationIgnored private var loading: ShelfRead<RestoredShelf>?
     var persistence: UserDefaults? {
         get { attachedDefaults }
         set {
-            guard let defaults = newValue else {
+            if let defaults = newValue {
+                attach(defaults)
+                finishRestore()
+            } else {
+                finishRestore()
                 bookmarks = ShelfBookmarks()
                 attachedDefaults?.removeObject(forKey: Self.storageKey)
                 attachedDefaults = nil
-                return
             }
-            guard attachedDefaults !== defaults else { return }
-            // Only changes made while saving was off or repairs to a saved
-            // list need to regenerate the persisted snapshot.
-            let needsSave = !files.isEmpty || restore(from: defaults)
-            attachedDefaults = defaults
-            if needsSave { save() }
         }
     }
+
+    func attach(_ defaults: UserDefaults) {
+        guard attachedDefaults !== defaults else { return }
+        finishRestore()
+        attachedDefaults = defaults
+        guard files.isEmpty else { save(); return }
+        guard let saved = defaults.array(forKey: Self.storageKey) as? [Data], !saved.isEmpty else { return }
+        loading = ShelfRead(load: { RestoredShelf(saved) }) { [weak self] read in
+            guard let self, self.loading === read else { return }
+            self.finishRestore()
+        }
+    }
+
+    private func finishRestore() {
+        guard let loading else { return }
+        let restored = loading.value()
+        // While loading is set, installing the snapshot cannot save over itself.
+        install(restored)
+        self.loading = nil
+        if restored.needsRepair { save() }
+    }
+
     static let storageKey = "fileShelfBookmarks"
     /// The last bookmark made for each file, kept so one moved while Brim runs is still saved and found again.
     @ObservationIgnored private var bookmarks = ShelfBookmarks()
     var message: String?
-    private(set) var selectedURLs: Set<URL> = []
+    private(set) var selectedURLs: Set<URL> = [] {
+        didSet { if selectedURLs != oldValue { invalidateSelection() } }
+    }
+    @ObservationIgnored private var cachedIndexes: [Int]?
+    private(set) var selectionRevision = 0
+    private var checkedSelection: [URL]?
+    private func invalidateSelection() {
+        cachedIndexes = nil
+        checkedSelection = nil
+        selectionRevision += 1
+    }
     var systemUIActive = false
     var compressing = false
     let actions: FileShelfActions
@@ -59,17 +90,34 @@ final class FileShelf {
         let selection = selectedURLs
         guard !selection.isEmpty else { return [] }
         let snapshot = files
+        if let cachedIndexes { return cachedIndexes }
+        let indexes: [Int]
         if selection.count > snapshot.count / 4 {
-            return snapshot.indices.filter { selection.contains(snapshot[$0].url) }
+            indexes = snapshot.indices.filter { selection.contains(snapshot[$0].url) }
+        } else {
+            let index = positions
+            indexes = selection.compactMap { index[$0] }.sorted()
         }
-        let index = positions
-        return selection.compactMap { index[$0] }.sorted()
+        cachedIndexes = indexes
+        return indexes
     }
 
-    var availableSelection: [URL] {
+    private var selection: [URL] {
         let snapshot = files
-        let selected = selectedURLs.isEmpty ? snapshot.prefix(1).map(\.url) : selectedIndexes.map { snapshot[$0].url }
-        return selected.filter { FileManager.default.fileExists(atPath: $0.path) }
+        return selectedURLs.isEmpty ? snapshot.prefix(1).map(\.url) : selectedIndexes.map { snapshot[$0].url }
+    }
+
+    // Rendering must never probe the filesystem. Actions still revalidate
+    // at invocation, including when a volume disappeared with the menu open.
+    var menuSelection: [URL] { checkedSelection ?? selection }
+    var availableSelection: [URL] { selection.filter { FileManager.default.fileExists(atPath: $0.path) } }
+
+    func checkSelection() async {
+        let revision = selectionRevision
+        let urls = selection
+        let available = await ShelfFile.accessible(urls)
+        guard !Task.isCancelled, revision == selectionRevision else { return }
+        if checkedSelection != available { checkedSelection = available }
     }
 
     func select(_ urls: Set<URL>) {
@@ -87,6 +135,7 @@ final class FileShelf {
     }
     func removeSelection() { files.removeAll { selectedURLs.contains($0.url) }; selectedURLs.removeAll() }
     @discardableResult func add(_ urls: [URL]) -> Int {
+        finishRestore()
         let next = ShelfFile.adding(urls, to: files)
         let inserted = next.count - files.count
         // Assigned once: every change to the list saves it again.
@@ -106,13 +155,14 @@ final class FileShelf {
     @ObservationIgnored private var dropGeneration = 0
 
     func clear() {
+        finishRestore()
         dropGeneration += 1
         files.removeAll()
         selectedURLs.removeAll()
         message = nil
     }
     private func save() {
-        guard let persistence else { return }
+        guard loading == nil, let persistence else { return }
         let saved = bookmarks.snapshot(for: files) { url in
             try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
         }
@@ -121,22 +171,13 @@ final class FileShelf {
     /// Returns whether stale, duplicate or missing references need repair.
     @discardableResult func restore(from defaults: UserDefaults) -> Bool {
         guard files.isEmpty, let saved = defaults.array(forKey: Self.storageKey) as? [Data] else { return false }
-        var restored: [ShelfFile] = []
-        var seen: Set<URL> = []
-        var needsRefresh = false
-        for data in saved {
-            var stale = false
-            guard let url = try? URL(resolvingBookmarkData: data, options: [.withoutUI, .withoutMounting],
-                                     relativeTo: nil, bookmarkDataIsStale: &stale), url.isFileURL else { continue }
-            let file = url.standardizedFileURL
-            guard seen.insert(file).inserted, FileManager.default.fileExists(atPath: file.path) else { continue }
-            restored.append(ShelfFile(url: file))
-            bookmarks.restore(data, for: file, isStale: stale)
-            if stale { needsRefresh = true }
-        }
-        if !restored.isEmpty { files = restored; message = nil }
-        Log.shelf.debug("Restored \(restored.count) of \(saved.count) shelf files")
-        return needsRefresh || restored.count != saved.count
+        let restored = RestoredShelf(saved)
+        install(restored)
+        return restored.needsRepair
+    }
+    private func install(_ restored: RestoredShelf) {
+        bookmarks = restored.bookmarks
+        if !restored.files.isEmpty { files = restored.files; message = nil }
     }
     /// Providers can finish in any order. Keep the order supplied by Finder.
     @MainActor private final class DropBatch {
@@ -160,13 +201,15 @@ final class FileShelf {
 
     private func finishDrop(_ urls: [URL], generation: Int, completion: @MainActor ([URL]) -> Void) async {
         guard generation == dropGeneration, !urls.isEmpty else { return }
-        let prepared = await Self.prepareDrop(urls, existing: files, persist: persistence != nil)
+        let existing = files
+        let prepared = await Self.prepareDrop(urls, existing: existing, persist: persistence != nil)
         guard generation == dropGeneration, !Task.isCancelled else { return }
         // A second drop may have finished, or the user may have edited the shelf.
         // Never restore an old snapshot over those changes.
-        let current = positions
+        finishRestore()
+        let current = existing == files || prepared.isEmpty ? nil : positions
         var additions: [ShelfFile] = []
-        for (file, data) in prepared where current[file.url] == nil {
+        for (file, data) in prepared where current?[file.url] == nil {
             if let data, persistence != nil { bookmarks.restore(data, for: file.url, isStale: false) }
             additions.append(file)
         }
@@ -234,7 +277,7 @@ struct FileShelfView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if !shelf.files.isEmpty {
-                let selection = shelf.availableSelection
+                let selection = shelf.menuSelection
                 IslandPaneHeader {
                     if shelf.selectedURLs.count > 1 {
                         Text("\(shelf.selectedURLs.count)").monospacedDigit().foregroundStyle(.tertiary)
@@ -286,5 +329,6 @@ struct FileShelfView: View {
             }
             if let message = shelf.message { Text(message).font(.system(size: 10)).foregroundStyle(.secondary) }
         }.foregroundStyle(.white)
+        .task(id: shelf.selectionRevision) { await shelf.checkSelection() }
     }
 }

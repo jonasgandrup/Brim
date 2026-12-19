@@ -52,7 +52,7 @@ final class MediaService {
     var timeline: MediaTimeline?
     var message: String?
     /// A read is under way. A change announced meanwhile is read the moment it's done.
-    private(set) var refreshing = false { didSet { activityChanged() } }
+    var refreshing: Bool { reads.running }
     /// Music and Spotify over Apple Events, which makes macOS ask for Automation access. Off until someone agrees.
     var playerAccess = false {
         didSet {
@@ -143,12 +143,12 @@ final class MediaService {
     func selectPlayer(_ player: MediaPlayer?) {
         guard !commandPending else { return }
         seekTask?.cancel()
-        cancelFallback()
+        fallbackRead.cancel()
         gapClosed()
         retriedChangingSession = false
         pinnedPlayer = player; selectionRevision += 1; chooser.forget()
         defaults?.set(player?.source, forKey: "mediaPinnedSource"); defaults?.set(player?.name, forKey: "mediaPinnedName")
-        updateTask?.cancel(); refreshing = false; selectionLoading = true
+        reads.cancel(); selectionLoading = true
         cancelScrub(); refresh()
     }
     func startSleepTimer(minutes: Int) {
@@ -251,7 +251,7 @@ final class MediaService {
     private(set) var systemAvailable = false
     private var systemTransport = false
     private var generation = 0
-    private var updateTask: Task<Void, Never>?
+    private let reads = MediaReadQueue()
     @ObservationIgnored private var monitor: MediaSessionMonitor?
     private var started: Bool { monitor != nil }
     private func activityChanged() {
@@ -273,7 +273,7 @@ final class MediaService {
         }
         refresh()
     }
-    @ObservationIgnored private var fallbackRead: Task<Void, Never>?
+    private let fallbackRead = MainActorDelay()
     /// Music and Spotify report many of the same changes as MediaRemote. Give the system
     /// notification first chance and keep a single fallback for a missed event or a wake.
     private func announced(_ session: Int, fallback: Bool = false) {
@@ -283,31 +283,24 @@ final class MediaService {
     }
 
     func scheduleFallback() {
-        guard fallbackRead == nil else { return }
-        fallbackRead = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
-            guard !Task.isCancelled else { return }
-            self?.playbackChanged()
-        }
+        guard !fallbackRead.pending else { return }
+        fallbackRead.schedule(after: .milliseconds(220)) { [weak self] in self?.playbackChanged() }
     }
 
-    private func cancelFallback() {
-        fallbackRead?.cancel()
-        fallbackRead = nil
-    }
-    /// Something changed that no read has seen yet. Cleared by the next read to start.
-    @ObservationIgnored private var changeWaiting = false
     /// Something changed: read now, or the moment the read or command already under way is done. Nothing waits on
     /// a timer for that, and changes that arrive together are read once.
     func playbackChanged() {
-        cancelFallback()
+        fallbackRead.cancel()
         chooser.checkShownAgain = true
         sleepTimer.playbackChanged()
-        changeWaiting = true
+        requestRead()
+    }
+    private func requestRead() {
+        reads.request()
         readWaitingChange()
     }
     private func readWaitingChange() {
-        guard changeWaiting, !refreshing, !commandPending else { return }
+        guard reads.pending, !refreshing, !commandPending else { return }
         refresh()
     }
     /// Automatic playback and the player list come from independent APIs. A saved
@@ -336,101 +329,102 @@ final class MediaService {
 
     func refresh() {
         guard !refreshing, !commandPending else { return }
-        // This read sees everything that changed until now.
-        changeWaiting = false
-        refreshing = true
-        let currentGeneration = generation
+        let session = generation
         let selection = selectionRevision
-        updateTask = Task { [weak self] in
-            guard let self else { return }
-            var system = await self.readSession(currentGeneration, selection)
-            guard self.stillWanted(currentGeneration, selection) else { return }
-            let chosen = self.pinnedPlayer
-            if chosen == nil, let main = system, main.changing != true {
-                // The picker can still show the last session through a brief gap.
-                // Only independently discovered players should trigger additional probes.
-                system = await self.chooser.choose(main: main, players: self.discoveredPlayers, isBrowser: self.isBrowser, read: self.playerReader)
-            }
-            guard self.stillWanted(currentGeneration, selection) else { return }
-            // Decode full-size covers off the animation thread. Recheck the selection after suspension.
-            var prepared: NSImage?
-            if let value = system, value.hasMedia, value.changing != true, let encoded = value.artwork {
-                system?.artwork = nil
-                if self.artwork == nil || self.trackChanged(value) {
-                    let thumbnail = await Task.detached(priority: .userInitiated) { MediaCover.decode(encoded) }.value
-                    guard self.stillWanted(currentGeneration, selection) else { return }
-                    prepared = thumbnail.map(MediaCover.wrap)
-                }
-            }
-            // A player just chosen shows what it has straight away, even nothing.
-            let switching = self.selectionLoading
-            self.selectionLoading = false
-            self.systemAvailable = system?.available == true
-            // The player path can change during the read itself. One retry covers the case where
-            // the notification that triggered this read was the last one in the burst.
-            if system?.changing == true {
-                if !self.retriedChangingSession {
-                    self.retriedChangingSession = true
-                    self.readAgain(after: 0.25)
-                }
-                self.refreshing = false
-                return
-            }
-            self.retriedChangingSession = false
-            if let system, system.hasMedia {
-                self.apply(system, prepared: prepared)
-                self.refreshing = false
-                self.loadArtworkIfNeeded()
-                return
-            }
-            if let chosen {
-                if switching || !self.bridgesGap() {
-                    self.clearPlayback()
-                    self.message = String(localized: "\(chosen.name) isn’t publishing a media session. Choose Automatic or another player.")
-                }
-                self.refreshing = false
-                return
-            }
-            guard self.playerAccess else {
-                if switching || !self.bridgesGap() { self.clearPlayback(); self.message = self.systemAvailable ? nil : String(localized: "Now Playing isn’t available.") }
-                self.refreshing = false
-                return
-            }
-            // A track the system feed showed is held through a gap the same way with Music & Spotify access on, rather
-            // than handed to them for a moment.
-            if self.systemTransport, !switching, self.bridgesGap() { self.refreshing = false; return }
-            let known = self.artwork == nil ? nil : self.source.map { (source: $0, title: self.title) }
-            let native = await self.automationReader(known)
-            guard self.stillWanted(currentGeneration, selection) else { return }
-            let nativeCover = await Self.prepareCover(native?.artwork)
-            guard self.stillWanted(currentGeneration, selection) else { return }
-            defer { self.refreshing = false }
-            guard self.playerAccess, let native else {
-                guard switching || !self.bridgesGap() else { return }
-                self.clearPlayback()
-                self.message = self.systemAvailable ? String(localized: "No media session is available.") : String(localized: "Player access unavailable. Check Automation access in System Settings.")
-                return
-            }
-            // Neither player has a track: the same as finding nothing, gap included.
-            guard !native.source.isEmpty else {
-                if switching || !self.bridgesGap() { self.clearPlayback(); self.message = nil }
-                return
-            }
-            // Cleared first, so a card from Automation starts as clean as one from the system feed. A cover it left
-            // out because this track's is already showing stays.
-            let kept = native.title == self.title && native.source == self.source ? self.artwork : nil
-            self.clearPlayback()
-            self.title = native.title; self.artist = native.artist; self.playing = native.playing
-            self.setSource(native.source, name: native.source == "com.spotify.client" ? "Spotify" : "Music")
-            self.artwork = nativeCover ?? kept
-            self.message = nil
+        reads.start { [weak self] in
+            await self?.refreshSession(session, selection)
+        } completed: { [weak self] in
+            self?.activityChanged()
         }
+        activityChanged()
+    }
+
+    private func refreshSession(_ currentGeneration: Int, _ selection: Int) async {
+        var system = await readSession(currentGeneration, selection)
+        guard stillWanted(currentGeneration, selection) else { return }
+        let chosen = pinnedPlayer
+        if chosen == nil, let main = system, main.changing != true {
+            // The picker can still show the last session through a brief gap.
+            // Only independently discovered players should trigger additional probes.
+            system = await chooser.choose(main: main, players: discoveredPlayers, isBrowser: isBrowser, read: playerReader)
+        }
+        guard stillWanted(currentGeneration, selection) else { return }
+        // Decode full-size covers off the animation thread. Recheck the selection after suspension.
+        var prepared: NSImage?
+        if let value = system, value.hasMedia, value.changing != true, let encoded = value.artwork {
+            system?.artwork = nil
+            if artwork == nil || trackChanged(value) {
+                let thumbnail = await Task.detached(priority: .userInitiated) { MediaCover.decode(encoded) }.value
+                guard stillWanted(currentGeneration, selection) else { return }
+                prepared = thumbnail.map(MediaCover.wrap)
+            }
+        }
+        // A player just chosen shows what it has straight away, even nothing.
+        let switching = selectionLoading
+        selectionLoading = false
+        systemAvailable = system?.available == true
+        // The player path can change during the read itself. One retry covers the case where
+        // the notification that triggered this read was the last one in the burst.
+        if system?.changing == true {
+            if !retriedChangingSession {
+                retriedChangingSession = true
+                readAgain(after: 0.25)
+            }
+            return
+        }
+        retriedChangingSession = false
+        if let system, system.hasMedia {
+            apply(system, prepared: prepared)
+            loadArtworkIfNeeded()
+            return
+        }
+        if let chosen {
+            if switching || !bridgesGap() {
+                clearPlayback()
+                message = String(localized: "\(chosen.name) isn’t publishing a media session. Choose Automatic or another player.")
+            }
+            return
+        }
+        guard playerAccess else {
+            if switching || !bridgesGap() { clearPlayback(); message = systemAvailable ? nil : String(localized: "Now Playing isn’t available.") }
+            return
+        }
+        // A track the system feed showed is held through a gap the same way with Music & Spotify access on, rather
+        // than handed to them for a moment.
+        if systemTransport, !switching, bridgesGap() { return }
+        await refreshAutomation(currentGeneration, selection, switching: switching)
+    }
+
+    private func refreshAutomation(_ currentGeneration: Int, _ selection: Int, switching: Bool) async {
+        let known = artwork == nil ? nil : source.map { (source: $0, title: title) }
+        let native = await automationReader(known)
+        guard stillWanted(currentGeneration, selection) else { return }
+        let nativeCover = await Self.prepareCover(native?.artwork)
+        guard stillWanted(currentGeneration, selection) else { return }
+        guard playerAccess, let native else {
+            guard switching || !bridgesGap() else { return }
+            clearPlayback()
+            message = systemAvailable ? String(localized: "No media session is available.") : String(localized: "Player access unavailable. Check Automation access in System Settings.")
+            return
+        }
+        // Neither player has a track: the same as finding nothing, gap included.
+        guard !native.source.isEmpty else {
+            if switching || !bridgesGap() { clearPlayback(); message = nil }
+            return
+        }
+        // Cleared first, so a card from Automation starts as clean as one from the system feed. A cover it left
+        // out because this track's is already showing stays.
+        let kept = native.title == title && native.source == source ? artwork : nil
+        clearPlayback()
+        title = native.title; artist = native.artist; playing = native.playing
+        setSource(native.source, name: native.source == "com.spotify.client" ? "Spotify" : "Music")
+        artwork = nativeCover ?? kept
+        message = nil
     }
     /// A read that's been called off (a click, another player chosen, Now Playing turned off) stops at each step,
     /// rather than reading on, and asking players directly, for an answer nobody will use.
     private func stillWanted(_ readGeneration: Int, _ readSelection: Int) -> Bool {
-        guard !Task.isCancelled, generation == readGeneration, selectionRevision == readSelection else { return false }
-        return true
+        !Task.isCancelled && generation == readGeneration && selectionRevision == readSelection
     }
     // MARK: What the island shows
 
@@ -470,7 +464,7 @@ final class MediaService {
         // A repeat update for this track doesn't settle a missing cover until its scheduled retry.
         // The first system session from Music or Spotify can also publish the title before the image.
         let mayPublishCover = !nextPath.isEmpty && (nextSource == "com.apple.Music" || nextSource == "com.spotify.client")
-        coverOnItsWay = coverChanged ? artwork == nil && (hadCover || mayPublishCover) : coverOnItsWay && readAgainTask != nil
+        coverOnItsWay = coverChanged ? artwork == nil && (hadCover || mayPublishCover) : coverOnItsWay && retryRead.pending
         systemTransport = true; title = nextTitle; artist = snapshot.artist ?? ""
         playing = (snapshot.rate ?? 0) > 0
         setSource(nextSource, name: [snapshot.sourceName, discoveredPlayers.first(where: { $0.source == nextSource })?.name].compactMap { $0 }.first(where: { !$0.isEmpty }) ?? String(localized: "Media"), parent: snapshot.parentSource)
@@ -486,13 +480,13 @@ final class MediaService {
             // A stale helper may repeat the same incorrect cache hit indefinitely.
             if artwork == nil && !retriedMissingCover {
                 retriedMissingCover = true
-                changeWaiting = true; readWaitingChange()
+                requestRead()
             }
         }
         if artwork != nil { retriedMissingCover = false }
         if !coverOnItsWay { endCoverHandoff() }
         // Nothing may announce the cover arriving: look once more, and a track that has none shows the app instead.
-        if coverOnItsWay { readAgain(after: coverWait) } else { readAgainTask?.cancel(); readAgainTask = nil }
+        if coverOnItsWay { readAgain(after: coverWait) } else { retryRead.cancel() }
         message = nil
     }
     private func setSource(_ bundle: String?, name: String, parent: String? = nil) {
@@ -526,7 +520,7 @@ final class MediaService {
     }
     /// When a read first found nothing while a track was showing.
     @ObservationIgnored private var gapSince: TimeInterval?
-    @ObservationIgnored private var readAgainTask: Task<Void, Never>?
+    private let retryRead = MainActorDelay()
     /// How long a track a read can't find stays before it's let go.
     @ObservationIgnored var gapAllowance: TimeInterval = 1
     /// How long a new track waits for a cover nothing announces before showing the app instead.
@@ -545,15 +539,13 @@ final class MediaService {
     }
     /// One more read shortly, for what a player publishes a moment late, or what no announcement will report.
     private func readAgain(after wait: TimeInterval) {
-        guard readAgainTask == nil else { return }
-        readAgainTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(wait))
-            guard !Task.isCancelled, let self else { return }
-            self.readAgainTask = nil
-            self.chooser.checkShownAgain = true; self.changeWaiting = true; self.readWaitingChange()
+        guard !retryRead.pending else { return }
+        retryRead.schedule(after: .seconds(wait)) { [weak self] in
+            guard let self else { return }
+            self.chooser.checkShownAgain = true; self.requestRead()
         }
     }
-    private func gapClosed() { gapSince = nil; readAgainTask?.cancel(); readAgainTask = nil }
+    private func gapClosed() { gapSince = nil; retryRead.cancel() }
     private func clearPlayback() {
         gapClosed()
         // Pauses and brief gaps retain artwork. A finished session no longer needs it.
@@ -565,13 +557,13 @@ final class MediaService {
         artworkTask?.cancel()
     }
     func stop() {
-        generation += 1; changeWaiting = false; retriedChangingSession = false
-        cancelFallback()
+        generation += 1; retriedChangingSession = false
+        reads.cancel()
+        fallbackRead.cancel()
         discoveryRevision += 1
         discoveryTime = -.infinity
         discoveredPlayers = []
         sleepTimer.cancel(); selectionLoading = false
-        updateTask?.cancel(); updateTask = nil; refreshing = false
         monitor?.stop()
         monitor = nil
         artworkTask?.cancel(); commandTask?.cancel()
@@ -604,8 +596,7 @@ final class MediaService {
         commandPending = true
         // Discard a read started before this click, rather than painting stale playing/paused state over the command's
         // eventual result. Whatever it was reading is read again once the command is done.
-        if refreshing { changeWaiting = true }
-        updateTask?.cancel(); refreshing = false
+        reads.cancel(retry: true)
         commandTask = Task { [weak self] in
             let result = await transport(request, usesSystem)
             guard !Task.isCancelled, let self, self.generation == currentGeneration else { return }
@@ -617,13 +608,13 @@ final class MediaService {
                 guard !Task.isCancelled, self.itemIdentity == item else { return }
                 let changesRate = action == .play || action == .pause
                 if changesRate && self.playing == (action == .play) { return }
-                self.changeWaiting = true; self.readWaitingChange()
+                self.requestRead()
                 if changesRate { await self.noticeIfIgnored(action, by: item, generation: currentGeneration) }
             } else {
                 self.message = result.stale ? String(localized: "The player changed. Try again on the current track.") : String(localized: "This player didn’t accept the command. Open it to control playback.")
                 if result.stale {
-                    self.changeWaiting = true; self.readWaitingChange()
-                    await self.updateTask?.value
+                    self.requestRead()
+                    await self.reads.waitForCurrentRead()
                 }
             }
         }
@@ -635,7 +626,7 @@ final class MediaService {
         // A successful readback needs no timer. An unconfirmed command keeps
         // the original two-second grace period, including time spent reading.
         let deadline = ContinuousClock.now + .seconds(2)
-        await updateTask?.value
+        await reads.waitForCurrentRead()
         guard !Task.isCancelled, generation == expected, itemIdentity == item,
               playing != (action == .play) else { return }
         do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }

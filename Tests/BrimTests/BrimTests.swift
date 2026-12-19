@@ -678,6 +678,7 @@ import Observation
     let first = ClipboardShelf()
     first.persistence = store
     first.add(.text("Remember me")); first.add(.link(URL(string: "https://example.com")!)); first.add(.image(png))
+    first.flush()
     let second = ClipboardShelf()
     second.restore(from: store)
     #expect(second.pins.map(\.payload) == first.pins.map(\.payload))
@@ -686,6 +687,7 @@ import Observation
     // Removing an image pin deletes its file; turning persistence off deletes everything.
     second.persistence = store
     if let image = second.pins.last { second.remove(image) }
+    second.flush()
     let pngs = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasSuffix(".png") }
     #expect(pngs.isEmpty)
     second.persistence = nil

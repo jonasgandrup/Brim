@@ -5,6 +5,16 @@ struct ShelfFile: Identifiable, Equatable {
     var id: URL { url }
     var name: String { url.lastPathComponent }
 
+    @concurrent static func accessible(_ urls: [URL]) async -> [URL] {
+        var result: [URL] = []
+        result.reserveCapacity(urls.count)
+        for url in urls {
+            guard !Task.isCancelled else { break }
+            if FileManager.default.fileExists(atPath: url.path) { result.append(url) }
+        }
+        return result
+    }
+
     /// A single addition needs at most one scan, even on a large shelf.
     /// Index larger batches once so duplicate checks stay linear.
     static func adding(_ urls: [URL], to files: [Self]) -> [Self] {

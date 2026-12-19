@@ -1,0 +1,35 @@
+import SwiftUI
+
+/// The closing animation still needs its content. A rapid reopen cancels
+/// eviction, and a new selection supersedes any unfinished crossfade.
+@MainActor @Observable final class IslandPane {
+    private(set) var mounted = false
+    private(set) var displayed: IslandTab = .music
+    private(set) var opacity = 1.0
+    private let unmount = MainActorDelay()
+    private let switchTab = MainActorDelay()
+
+    func setExpanded(_ expanded: Bool) {
+        if expanded {
+            unmount.cancel()
+            mounted = true
+        } else {
+            unmount.schedule(after: .milliseconds(600)) { [weak self] in self?.mounted = false }
+        }
+    }
+
+    func show(_ tab: IslandTab, animated: Bool = false) {
+        guard animated else {
+            switchTab.cancel()
+            displayed = tab
+            opacity = 1
+            return
+        }
+        withAnimation(.easeOut(duration: 0.07)) { opacity = 0 }
+        switchTab.schedule(after: .milliseconds(75)) { [weak self] in
+            guard let self else { return }
+            self.displayed = tab
+            withAnimation(.easeOut(duration: 0.12)) { self.opacity = 1 }
+        }
+    }
+}
