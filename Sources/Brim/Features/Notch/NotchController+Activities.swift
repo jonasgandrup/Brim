@@ -9,14 +9,13 @@ import Observation
     @ObservationIgnored var observingActivity = false
     @ObservationIgnored var heldOpen = false
     @ObservationIgnored var lastMediaInput: MediaVisibilityInput?
-    @ObservationIgnored var mediaExitTask: Task<Void, Never>?
+    let mediaExit = MainActorDelay()
 
     func stop() {
         observationGeneration += 1
         observingActivity = false
         heldOpen = false
-        mediaExitTask?.cancel()
-        mediaExitTask = nil
+        mediaExit.cancel()
         mediaVisible = false
         lastMediaInput = nil
         dismissal.reset()
@@ -175,15 +174,14 @@ extension NotchController {
         let input = MediaVisibilityInput(enabled: preferences?.mediaEnabled == true, playing: media?.playing == true, hasSource: media?.source != nil, stepsAside: mediaStepsAside)
         guard input != activityLifecycle.lastMediaInput else { return }
         activityLifecycle.lastMediaInput = input
-        activityLifecycle.mediaExitTask?.cancel()
+        activityLifecycle.mediaExit.cancel()
         guard input.eligible else { mediaVisible = false; return }
         if input.playing { mediaVisible = true; return }
         guard mediaVisible else { return }
         // Pausing settles the bars into dots and the island folds away a few seconds later, so a track change or a
         // stream catching up, which stop for a moment, never fold it away and back.
-        activityLifecycle.mediaExitTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled, let self else { return }
+        activityLifecycle.mediaExit.schedule(after: .seconds(3)) { [weak self] in
+            guard let self else { return }
             // Nothing left showing ends a swipe-away, as it would for anything else that stops.
             self.mediaVisible = false; self.refreshDismissal(); self.updateInteraction(scheduleHover: false)
         }

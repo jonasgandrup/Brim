@@ -8,13 +8,13 @@ final class NotchController {
     /// Every path that collapses the island ends a keyboard session, so no key stays captured.
     var expanded = false {
         didSet {
-            if !expanded { keys.stop(); clearFeedback() }
+            if !expanded { keyRelease.cancel(); keys.stop(); clearFeedback() }
             guard expanded != oldValue else { return }
             resizeAnchor = nil
             pane.setExpanded(expanded)
         }
     }
-    private let pane = IslandPane()
+    private let pane = IslandPaneState()
     var paneMounted: Bool { pane.mounted }
     let shelf = FileShelf()
     var selectedTab: IslandTab = .music {
@@ -58,7 +58,7 @@ final class NotchController {
     @ObservationIgnored var feedbackTask: Task<Void, Never>?
     @ObservationIgnored var screenshotTask: Task<Void, Never>?
     var hud: IslandHUD?
-    var hudTask: Task<Void, Never>?
+    let hudExpiry = MainActorDelay()
 
     private let screenshots = ScreenshotWatcher()
     private let windowHost = IslandWindowHost()
@@ -71,14 +71,14 @@ final class NotchController {
     var preparingOverview: Bool {
         preparingHover && !expanded && displayedTab == .music && feedback == nil && !dropTargeted
     }
-    private var observers: [NSObjectProtocol] = []
+    private let notifications = IslandNotifications()
     private var keyMonitor: Any?
     @ObservationIgnored private var globalMouseMonitor: Any?
     @ObservationIgnored private(set) var globalMouseEvents: NSEvent.EventTypeMask = []
     private var localMouseMonitor: Any?
     private var pressureMonitor: Any?
     /// Hands the keys borrowed for a keyboard session back, even if the island stays open under a resting pointer.
-    @ObservationIgnored var keyRelease: Task<Void, Never>?
+    let keyRelease = MainActorDelay()
     private(set) var preferences: Preferences?
     private(set) var status: SystemStatus?
     private(set) var media: MediaService?
@@ -93,7 +93,7 @@ final class NotchController {
     var activitiesDismissed: Bool { activityLifecycle.dismissal.active }
     func dismissActivities() {
         dwell.cancelOpening()
-        hudTask?.cancel(); hud = nil
+        hudExpiry.cancel(); hud = nil
         activityLifecycle.dismissal.dismiss(activityIdentities)
         updateInteraction(scheduleHover: false)
     }
@@ -155,7 +155,7 @@ final class NotchController {
         if presentationMode {
             expanded = false
             pointerInside = false
-            hudTask?.cancel(); hud = nil
+            hudExpiry.cancel(); hud = nil
             pane.show(selectedTab)
         }
         updateInteraction(scheduleHover: false)
@@ -229,7 +229,7 @@ final class NotchController {
         status.onPowerSample = { [weak self] sample in self?.receivePower(sample) }
         receivePower(PowerSample(percent: status.battery, externalPower: status.externalPower))
         configureCallbacks()
-        if observers.isEmpty { installObservers() }
+        if !notifications.active { installObservers() }
         let screenPreferences = [preferences.showOnExternal, preferences.followActiveDisplay]
         if panel == nil || lastScreenPreferences != screenPreferences { rebuild() }
         lastScreenPreferences = screenPreferences
@@ -281,66 +281,46 @@ final class NotchController {
             self?.showFeedback(activity.title, symbol: "checkmark.circle.fill", tint: .green, seconds: 2.5)
         }
     }
+    private func receive(_ event: IslandNotifications.Event) {
+        switch event {
+        case .menuDepthChanged(let delta):
+            systemMenuDepth = max(0, systemMenuDepth + delta)
+            dwell.collapse.cancel()
+            if systemMenuDepth == 0 {
+                updateInteraction(scheduleHover: false)
+                if expanded && !pointerInside { collapseAfterDelay() }
+            }
+        case .screensChanged:
+            rebuild()
+        case .spaceChanged:
+            desktopMotion.spaceDidChange()
+            handleDesktopChange()
+        case .activated(let bundle, let isBrim):
+            frontApp = bundle
+            if !isBrim { handleDesktopChange() }
+        case .screenLocked(let locked):
+            // Cosmetic visibility only. Loginwindow owns security.
+            suspended = locked
+            if locked {
+                clearFeedback()
+                hudExpiry.cancel(); hud = nil
+                setExpanded(false)
+            }
+            updateInteraction(scheduleHover: false)
+            if !locked { openPendingTool() }
+        }
+    }
+
+    private func handleDesktopChange() {
+        // A trackpad slide owns the transition. A keyboard switch simply closes the island.
+        guard !transitioning else { return }
+        if expanded && previewPointer == nil { setExpanded(false) }
+        followActiveDisplayIfNeeded()
+    }
+
     private func installObservers() {
-        for (name, delta) in [(NSMenu.didBeginTrackingNotification, 1), (NSMenu.didEndTrackingNotification, -1)] {
-            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    self.systemMenuDepth = max(0, self.systemMenuDepth + delta)
-                    self.dwell.collapse.cancel()
-                    if self.systemMenuDepth == 0 {
-                        self.updateInteraction(scheduleHover: false)
-                        if self.expanded && !self.pointerInside { self.collapseAfterDelay() }
-                    }
-                }
-            })
-        }
-        observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.rebuild() }
-        })
-        let workspace = NSWorkspace.shared.notificationCenter
-        observers.append(workspace.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            // A slide that came from the trackpad is over; the island grows back out once it settles.
-            // One from the keyboard or the Dock gives no warning, so an open island just closes.
-            Task { @MainActor in
-                guard let self else { return }
-                self.desktopMotion.spaceDidChange()
-                guard !self.transitioning else { return }
-                if self.expanded && self.previewPointer == nil { self.setExpanded(false) }
-                self.followActiveDisplayIfNeeded()
-            }
-        })
         frontApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        observers.append(workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
-            let activated = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            let bundle = activated?.bundleIdentifier
-            let isBrim = activated?.processIdentifier == ProcessInfo.processInfo.processIdentifier
-            Task { @MainActor in
-                guard let self, !self.observers.isEmpty else { return }
-                self.frontApp = bundle
-                guard !isBrim, !self.transitioning else { return }
-                // Switching apps must not retract/recreate the camera cover.
-                if self.expanded && self.previewPointer == nil { self.setExpanded(false) }
-                self.followActiveDisplayIfNeeded()
-            }
-        })
-        // Cosmetic visibility only; loginwindow remains responsible for security.
-        for name in ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] {
-            observers.append(DistributedNotificationCenter.default().addObserver(forName: .init(name), object: nil, queue: .main) { [weak self] note in
-                let locked = note.name.rawValue.hasSuffix("IsLocked")
-                Task { @MainActor in
-                    self?.suspended = locked
-                    if locked {
-                        self?.clearFeedback()
-                        self?.hudTask?.cancel(); self?.hud = nil
-                        self?.setExpanded(false)
-                    }
-                    // Locked, this also lets go of the pointer sensor and the trackpad.
-                    self?.updateInteraction(scheduleHover: false)
-                    if !locked { self?.openPendingTool() }
-                }
-            })
-        }
+        notifications.start { [weak self] event in self?.receive(event) }
         // Clicks and drags elsewhere still matter (a click outside closes the island; a file drag wakes it). Mouse
         // moves and scrolls in other apps don't: the pointer sensor says when the pointer reaches the island.
         // While the smoke test drives a pretend pointer, the real one doesn't get a say.
@@ -440,7 +420,7 @@ final class NotchController {
     func updateInteraction(scheduleHover: Bool = true, at location: CGPoint? = nil) {
         let point = location ?? previewPointer ?? NSEvent.mouseLocation
         let interactive = availability == .ready
-        let listening = interactive && panel != nil && !observers.isEmpty
+        let listening = interactive && panel != nil && notifications.active
         // Clearance can hide or restore the wings. Resolve hit geometry only after that change.
         lazy var current = self.compactActivities
         let eligible = interactive && !expanded && !fileDragActive && (wingsAside || resolvePresentation(current) == .compact)
@@ -475,7 +455,7 @@ final class NotchController {
     func stop() {
         screenshots.stop(); calendar.stop(); transfers.stop()
         bluetooth.stop(); moments.stop(); activities.clear()
-        toolOpenTask?.cancel(); toolOpenTask = nil; pendingTool = nil; keys.stop(); keyRelease?.cancel(); keyRelease = nil
+        toolOpenTask?.cancel(); toolOpenTask = nil; pendingTool = nil; keys.stop(); keyRelease.cancel()
         swipe.begin(over: nil)
         windowHost.detach()
         shelf.actions.closePreview()
@@ -487,14 +467,9 @@ final class NotchController {
         pane.show(selectedTab)
         pointer.stop()
         dragPollTimer?.invalidate(); dragPollTimer = nil; fileDragActive = false; dropTargeted = false
-        dwell.cancel(); hudTask?.cancel(); hud = nil
+        dwell.cancel(); hudExpiry.cancel(); hud = nil
         expanded = false; pointerInside = false; suspended = false; dwell.left()
-        for observer in observers {
-            NotificationCenter.default.removeObserver(observer)
-            NSWorkspace.shared.notificationCenter.removeObserver(observer)
-            DistributedNotificationCenter.default().removeObserver(observer)
-        }
-        observers.removeAll()
+        notifications.stop()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         monitorMouse([])
         if let localMouseMonitor { NSEvent.removeMonitor(localMouseMonitor) }
@@ -520,7 +495,7 @@ final class NotchController {
     }
     func rebuild() {
         // Screen notifications enqueue work on the main actor. stop() may have run since.
-        guard !observers.isEmpty else { return }
+        guard notifications.active else { return }
         swipe.begin(over: nil)
         windowHost.detach()
         dwell.cancelOpening(); dwell.left()
@@ -559,7 +534,7 @@ final class NotchController {
         if value {
             // Establish the closed geometry before the first expansion animates.
             mountIslandIfNeeded()
-            hudTask?.cancel(); hud = nil
+            hudExpiry.cancel(); hud = nil
         }
         // A section that was turned off can't be opened; go to what's happening instead.
         if value && !shows(selectedTab) { selectedTab = contextTab() }

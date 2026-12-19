@@ -28,7 +28,11 @@ enum MediaCover {
     static func image(_ data: Data) -> NSImage? { thumbnail(data).map(wrap) }
 
     static func decode(_ encoded: String) -> CGImage? {
-        guard let data = Data(base64Encoded: encoded), data.count < 2_000_000 else { return nil }
+        // Reject oversized covers before allocating the decoded buffer. Padding
+        // can put two sizes in the same quartet, so keep the exact check too.
+        let limit = 2_000_000
+        guard encoded.utf8.count <= ((limit - 1 + 2) / 3) * 4,
+              let data = Data(base64Encoded: encoded), data.count < limit else { return nil }
         return thumbnail(data)
     }
 

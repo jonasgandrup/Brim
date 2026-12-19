@@ -8,7 +8,7 @@ import AppKit
     private var workspace: [NSObjectProtocol] = []
     private var native: [NSObjectProtocol] = []
     private var audio: Task<Void, Never>?
-    private var retirement: Task<Void, Never>?
+    private let retirement = MainActorDelay()
     private var output: Bool?
     private var busy = true
     private(set) var listening = false
@@ -53,15 +53,12 @@ import AppKit
     private func reconcile() {
         guard Self.maySleep(output: output, busy: busy) else {
             if !listening { listen() }
-            retirement?.cancel()
-            retirement = nil
+            retirement.cancel()
             return
         }
-        guard listening, retirement == nil else { return }
-        retirement = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+        guard listening, !retirement.pending else { return }
+        retirement.schedule(after: .seconds(2)) { [weak self] in
             guard let self else { return }
-            self.retirement = nil
             self.listening = false
             NowPlayingHelper.shared.stop()
         }
@@ -73,7 +70,7 @@ import AppKit
     }
 
     func stop() {
-        retirement?.cancel()
+        retirement.cancel()
         audio?.cancel()
         NowPlayingHelper.shared.onChange = nil
         NowPlayingHelper.shared.stop()

@@ -12,15 +12,14 @@ private final class IslandHostingView: NSHostingView<IslandView> {
     private(set) var layout = IslandLayout(cutoutWidth: 190, menuBarHeight: 32, hasHardwareNotch: true)
     private(set) var panel: NSPanel?
     private(set) var displayFrame: CGRect?
-    @ObservationIgnored private var eviction: Task<Void, Never>?
-    @ObservationIgnored private var idleHideTask: Task<Void, Never>?
+    private let eviction = MainActorDelay()
+    private let idleHide = MainActorDelay()
     @ObservationIgnored private(set) var hasContent = false
     @ObservationIgnored private var panelKeyObserver: NSObjectProtocol?
 
     func detach() {
-        cancelEviction()
-        idleHideTask?.cancel()
-        idleHideTask = nil
+        eviction.cancel()
+        idleHide.cancel()
         if let panelKeyObserver { NotificationCenter.default.removeObserver(panelKeyObserver) }
         panelKeyObserver = nil
         panel?.orderOut(nil)
@@ -81,25 +80,16 @@ private final class IslandHostingView: NSHostingView<IslandView> {
         if !panel.isVisible { scheduleEviction() }
     }
 
-    private func cancelEviction() {
-        eviction?.cancel()
-        eviction = nil
-    }
-
     private func scheduleEviction() {
-        guard hasContent, eviction == nil else { return }
-        eviction = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(15)) } catch { return }
-            self?.eviction = nil
-            self?.discardHiddenContent()
-        }
+        guard hasContent, !eviction.pending else { return }
+        eviction.schedule(after: .seconds(15)) { [weak self] in self?.discardHiddenContent() }
     }
 
     /// Release only the view tree. Keep the screen geometry, pointer
     /// routing and key observer so a later interaction can mount it again.
     func discardHiddenContent() {
         guard hasContent, let panel, !panel.isVisible else { return }
-        cancelEviction()
+        eviction.cancel()
         panel.contentView = nil
         hasContent = false
     }
@@ -107,20 +97,19 @@ private final class IslandHostingView: NSHostingView<IslandView> {
     func update(_ presentation: IslandPresentation, hideImmediately: Bool) {
         guard let panel else { return }
         if hideImmediately {
-            idleHideTask?.cancel(); idleHideTask = nil
+            idleHide.cancel()
             panel.alphaValue = 0; panel.orderOut(nil)
             scheduleEviction()
         } else if presentation != .hidden {
-            cancelEviction()
-            idleHideTask?.cancel(); idleHideTask = nil
+            eviction.cancel()
+            idleHide.cancel()
             if !panel.isVisible { panel.alphaValue = 1; panel.orderFrontRegardless() }
-        } else if panel.isVisible && idleHideTask == nil {
+        } else if panel.isVisible && !idleHide.pending {
             // Finish the opaque 180 ms retraction, then remove the unnecessary software camera cover. Tucking in
             // for a moving desktop ends the same way, so no camera-shaped window is left to slide with it.
-            idleHideTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(220))
-                guard !Task.isCancelled, let self else { return }
-                self.panel?.orderOut(nil); self.idleHideTask = nil
+            idleHide.schedule(after: .milliseconds(220)) { [weak self] in
+                guard let self else { return }
+                self.panel?.orderOut(nil)
                 self.scheduleEviction()
             }
         }

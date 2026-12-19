@@ -123,7 +123,7 @@ extension NotchController {
             switch action {
             case .dismissActivities: dismissActivities()
             case .dismissNotice:
-                hudTask?.cancel()
+                hudExpiry.cancel()
                 hud = nil
                 clearFeedback()
                 if expanded { setExpanded(false) }
@@ -158,12 +158,7 @@ extension NotchController {
     /// closes and hands its keys back 8 seconds after the last arrow, never later.
     private func extendKeyboardSession() {
         collapseAfterDelay(seconds: 8)
-        keyRelease?.cancel()
-        keyRelease = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(8))
-            guard !Task.isCancelled else { return }
-            self?.keys.stop()
-        }
+        keyRelease.schedule(after: .seconds(8)) { [weak self] in self?.keys.stop() }
     }
     func receive(_ key: IslandKeys.Key) {
         guard expanded else { keys.stop(); return }

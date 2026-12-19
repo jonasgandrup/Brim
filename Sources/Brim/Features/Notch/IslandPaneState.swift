@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The closing animation still needs its content. A rapid reopen cancels
 /// eviction, and a new selection supersedes any unfinished crossfade.
-@MainActor @Observable final class IslandPane {
+@MainActor @Observable final class IslandPaneState {
     private(set) var mounted = false
     private(set) var displayed: IslandTab = .music
     private(set) var opacity = 1.0

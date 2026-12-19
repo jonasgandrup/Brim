@@ -129,7 +129,7 @@ extension NotchController {
             return
         }
         screenshotTask?.cancel(); screenshotTask = nil
-        feedbackTask?.cancel(); hudTask?.cancel(); hud = nil
+        feedbackTask?.cancel(); hudExpiry.cancel(); hud = nil
         feedback = IslandFeedback(text: text, symbol: symbol, tint: tint, content: content)
         setExpanded(true)
         announce(text)
@@ -162,14 +162,9 @@ extension NotchController {
     /// Small notices (charging, low battery, going offline) stay compact: they never open the island or take focus.
     func showHUD(_ value: IslandHUD, seconds: Double = 1.6) {
         guard preferences?.notchEnabled == true, !expanded, !presentationMode, !suspended else { return }
-        hudTask?.cancel()
         hud = value
         announce(value.announcement)
-        hudTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled else { return }
-            self?.hud = nil
-        }
+        hudExpiry.schedule(after: .seconds(seconds)) { [weak self] in self?.hud = nil }
     }
     /// Notices leave on their own, before VoiceOver would ever reach them, so they're spoken as they arrive.
     private func announce(_ text: String) {

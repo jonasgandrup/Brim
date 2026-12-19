@@ -353,3 +353,33 @@ private struct PlayerLayout: View {
     #expect(island.panel?.isVisible == false)
     #expect(island.ignoresMouseEvents && !island.tracksPointerContinuously)
 }
+
+@Test @MainActor func islandNotificationsStopAndRestartWithoutDuplicatingMenuEvents() {
+    let events = IslandNotifications()
+    var deltas: [Int] = []
+    func start() {
+        events.start { event in
+            if case .menuDepthChanged(let delta) = event { deltas.append(delta) }
+        }
+    }
+    start()
+    start()
+    NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: nil)
+    events.stop()
+    NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: nil)
+    start()
+    NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: nil)
+    events.stop()
+    #expect(deltas == [1, -1])
+}
+
+@Test @MainActor func closingDuringTabTransitionDiscardsTheOldTarget() async throws {
+    let pane = IslandPaneState()
+    pane.setExpanded(true)
+    pane.show(.clipboard, animated: true)
+    pane.show(.timer)
+    pane.setExpanded(false)
+    pane.setExpanded(true)
+    try await Task.sleep(for: .milliseconds(650))
+    #expect(pane.mounted && pane.displayed == .timer && pane.opacity == 1)
+}
