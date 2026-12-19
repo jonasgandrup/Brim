@@ -4,17 +4,17 @@ struct CompactIsland: View {
     let controller: NotchController
     let media: MediaService
     private var layout: IslandLayout { controller.layout }
-    private var activity: CompactActivities.Activity? { controller.compactActivities.primary }
     private var countdown: IslandTimer { controller.countdown }
 
     var body: some View {
+        let activity = controller.expanded || controller.hud != nil ? nil : controller.compactActivities.primary
         Button {
             guard !controller.recentlyForceClicked else { return }
             if controller.expanded { controller.setExpanded(false) }
             else { controller.clickCompactActivity(controller.compactTab) }
         } label: {
             HStack(spacing: 0) {
-                leading.frame(width: 38, height: layout.headerHeight)
+                leading(activity).frame(width: 38, height: layout.headerHeight)
                 Spacer(minLength: 0)
                 if layout.hasHardwareNotch {
                     Color.black.frame(width: layout.cutoutWidth, height: layout.menuBarHeight)
@@ -24,18 +24,19 @@ struct CompactIsland: View {
                         .lineLimit(1).contentTransition(.opacity).frame(maxWidth: .infinity)
                 }
                 Spacer(minLength: 0)
-                trailing.frame(width: 38, height: layout.headerHeight)
+                trailing(activity).frame(width: 38, height: layout.headerHeight)
             }.padding(.horizontal, 8).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(label)
+        .accessibilityLabel(label(activity))
     }
 
-    private var label: Text {
+    private func label(_ activity: CompactActivities.Activity?) -> Text {
         if controller.expanded { return Text("Collapse island") }
         if let hud = controller.hud { return Text(verbatim: hud.announcement) }
-        if controller.clickOpensApp(controller.compactTab) { return Text("Open \(media.sourceName)") }
-        switch controller.compactTab {
+        let tab = activity?.tab ?? .music
+        if activity == .media && controller.clickOpensApp(tab) { return Text("Open \(media.sourceName)") }
+        switch tab {
         case .music: return Text("Open Now Playing")
         case .timer: return Text("Open Clock")
         case .files: return Text("Files")
@@ -44,7 +45,7 @@ struct CompactIsland: View {
         }
     }
 
-    @ViewBuilder private var leading: some View {
+    @ViewBuilder private func leading(_ activity: CompactActivities.Activity?) -> some View {
         if controller.expanded {
             Color.clear
         } else if let hud = controller.hud {
@@ -73,7 +74,7 @@ struct CompactIsland: View {
             .contentTransition(.symbolEffect(.replace))
     }
 
-    @ViewBuilder private var trailing: some View {
+    @ViewBuilder private func trailing(_ activity: CompactActivities.Activity?) -> some View {
         if controller.expanded {
             Color.clear
         } else if let hud = controller.hud {

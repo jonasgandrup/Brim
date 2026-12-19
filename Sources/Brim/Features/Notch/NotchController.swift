@@ -542,7 +542,7 @@ final class NotchController {
         if !value { paneTask?.cancel(); displayedTab = selectedTab; paneOpacity = 1 }
         if value { hudTask?.cancel(); hud = nil }
         // A section that was turned off can't be opened; go to what's happening instead.
-        if value && !visibleTabs.contains(selectedTab) { selectedTab = contextTab() }
+        if value && !shows(selectedTab) { selectedTab = contextTab() }
         if !value { hoverIntent.spend() } else { activityLifecycle.dismissal.reset() }
         quickOpen = value && fastApproach
         expanded = value

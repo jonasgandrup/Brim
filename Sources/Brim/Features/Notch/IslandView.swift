@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct IslandView: View {
-    @Bindable var controller: NotchController
+    let controller: NotchController
     let preferences: Preferences
     let status: SystemStatus
     let media: MediaService
@@ -131,41 +131,17 @@ struct IslandView: View {
     private var expandedPane: some View {
         VStack(spacing: IslandLayout.tabGap) {
             if controller.paneMounted && controller.feedback == nil {
-                let tabs = controller.visibleTabs
-                if tabs.count > 1 {
-                    IslandTabBar(selection: $controller.selectedTab,
-                                 tabs: IslandTabBar.items(for: tabs, downloads: preferences.liveTransfers || controller.transfers.hasRunning))
-                        .modifier(IslandReveal(progress: controller.expanded ? 1 : 0, start: 0.88))
-                }
+                IslandSections(controller: controller, preferences: preferences)
+                    .modifier(IslandReveal(progress: controller.expanded ? 1 : 0, start: 0.88))
             }
             if let feedback = controller.feedback { feedbackContent(feedback) }
             else if controller.dropTargeted && controller.dropIsFiles && controller.airDropAvailable {
                 DropZonesView(zone: controller.dropZone).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if controller.paneMounted {
-                selectedPane
+                IslandPaneContent(controller: controller, preferences: preferences, status: status, media: media)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .opacity(controller.paneOpacity)
                     .allowsHitTesting(controller.displayedTab == controller.selectedTab)
-            }
-        }
-    }
-    @ViewBuilder private var selectedPane: some View {
-        switch controller.displayedTab {
-        case .files: FileShelfView(shelf: controller.shelf, dropTargeted: controller.dropTargeted)
-        case .clipboard: ClipboardShelfView(shelf: controller.clipboard, pinClipboard: { controller.pinClipboard() })
-        case .timer: IslandClockView(clock: controller.clock, timer: controller.countdown, calendar: controller.calendar)
-        case .transfers:
-            TransfersPaneView(transfers: controller.transfers, activities: controller.activities, enabled: preferences.liveTransfers, enable: { controller.connectTransfers() },
-                              addToShelf: controller.shows(.files) ? { (url: URL) in controller.shelf.add([url]); controller.selectedTab = .files } : nil,
-                              showsTabs: controller.visibleTabs.count > 1)
-        case .music:
-            if media.source == nil || !preferences.mediaEnabled {
-                // Nothing playing: a calm glance at the time, the next event and the battery instead of an empty player.
-                IslandOverview(status: status, calendar: controller.calendar, media: media, mediaEnabled: preferences.mediaEnabled,
-                               connectMedia: { controller.connectMedia() }, allowPlayers: { controller.allowPlayerAccess() })
-            } else {
-                NowPlayingPane(media: media,
-                               allowPlayerAccess: controller.allowPlayerAccess, openSettings: controller.openSettings)
             }
         }
     }
@@ -201,6 +177,50 @@ struct IslandView: View {
                     }.buttonStyle(.plain)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+/// Keep the animated reveal outside these views. Only changes to the sections
+/// or their content need new labels, action closures and pane views.
+private struct IslandSections: View {
+    let controller: NotchController
+    let preferences: Preferences
+
+    var body: some View {
+        @Bindable var bound = controller
+        let tabs = controller.visibleTabs
+        if tabs.count > 1 {
+            IslandTabBar(selection: $bound.selectedTab,
+                         tabs: IslandTabBar.items(for: tabs, downloads: preferences.liveTransfers || controller.transfers.hasRunning))
+        }
+    }
+}
+
+private struct IslandPaneContent: View {
+    let controller: NotchController
+    let preferences: Preferences
+    let status: SystemStatus
+    let media: MediaService
+
+    var body: some View {
+        switch controller.displayedTab {
+        case .files: FileShelfView(shelf: controller.shelf, dropTargeted: controller.dropTargeted)
+        case .clipboard: ClipboardShelfView(shelf: controller.clipboard, pinClipboard: { controller.pinClipboard() })
+        case .timer: IslandClockView(clock: controller.clock, timer: controller.countdown, calendar: controller.calendar)
+        case .transfers:
+            TransfersPaneView(transfers: controller.transfers, activities: controller.activities, enabled: preferences.liveTransfers, enable: { controller.connectTransfers() },
+                              addToShelf: controller.shows(.files) ? { (url: URL) in controller.shelf.add([url]); controller.selectedTab = .files } : nil,
+                              showsTabs: controller.visibleTabs.count > 1)
+        case .music:
+            if media.source == nil || !preferences.mediaEnabled {
+                // Nothing playing: a calm glance at the time, the next event and the battery instead of an empty player.
+                IslandOverview(status: status, calendar: controller.calendar, media: media, mediaEnabled: preferences.mediaEnabled,
+                               connectMedia: { controller.connectMedia() }, allowPlayers: { controller.allowPlayerAccess() })
+            } else {
+                NowPlayingPane(media: media,
+                               allowPlayerAccess: controller.allowPlayerAccess, openSettings: controller.openSettings)
+            }
         }
     }
 }
