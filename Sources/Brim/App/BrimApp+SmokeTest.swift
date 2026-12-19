@@ -30,6 +30,9 @@ extension BrimAppModel {
         settingsWindow?.setContentSize(NSSize(width: 900, height: 840))
         // Labs and most sections are off by default; the run still has to exercise and capture them.
         preferences.lidEffectEnabled = true; preferences.scaleEnabled = true
+        // Hosted Macs and desktops can have only unnotched displays. Exercise
+        // the actual external-display path in the isolated smoke preferences.
+        preferences.showOnExternal = NSScreen.screens.allSatisfy { $0.safeAreaInsets.top == 0 }
         preferences.level = .everything; apply()
         // Pictures for the README show this player, not whatever else this Mac happens to be playing.
         if let source = ProcessInfo.processInfo.environment["BRIM_SMOKE_PLAYER"] {

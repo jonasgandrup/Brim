@@ -9,7 +9,7 @@ pages = ["welcome", "general", "island", "window-switcher", "labs", "permissions
 required = {f"{page}-{mode}.png" for page in pages for mode in ("light", "dark")}
 required.update(["file-shelf-items.png", "file-shelf-empty.png", "island-expanded.png"])
 rendered = set(report["rendered"])
-print(f"{len(rendered)} distinct previews on {report['screens']} displays")
+print(f"{len(rendered)} distinct previews on {report['screens']} display(s), {report['notchedScreens']} notched")
 errors = sorted(required - rendered)
 for name in sorted(rendered):
     with (directory / name).open("rb") as image:
@@ -24,9 +24,13 @@ checks = ("settingsWindow", "islandTransitionsKeepPanelStable", "islandRapidTabC
 for check in checks:
     if not report[check]:
         errors.append(check)
+if "swipeHidesUntilSomethingNewArrives" not in report["activitiesAndPresentation"]:
+    errors.append("missing swipe check")
 for check, passed in report["activitiesAndPresentation"].items():
     if not passed:
         errors.append(check)
 if errors:
+    print("Hover checks", report["hoverChecks"])
+    print("Transition state", report["islandTransitionState"])
     raise SystemExit("Failed rendering or interaction checks: " + ", ".join(errors))
 print(f"Passed {len(checks)} window checks and {len(report['activitiesAndPresentation'])} activity checks")
