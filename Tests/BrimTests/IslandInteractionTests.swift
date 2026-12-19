@@ -290,3 +290,70 @@ private struct PlayerLayout: View {
     island.stop()
     #expect(island.globalMouseEvents.isEmpty)
 }
+
+@Test @MainActor func coldOpeningSupportsImmediateReversalAndReleasesItsMask() async throws {
+    _ = NSApplication.shared
+    guard !NSScreen.screens.isEmpty else { return }
+    let suite = "BrimEntrance.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let preferences = Preferences(defaults: defaults)
+    preferences.showOnExternal = true
+    preferences.bluetoothBatteries = false
+    preferences.openWhenIdle = true
+    let island = NotchController()
+    let media = MediaService(defaults: defaults)
+    defer { island.stop(); media.stop() }
+    island.previewPointer = CGPoint(x: -9999, y: -9999)
+    island.start(preferences: preferences, status: SystemStatus(), media: media)
+    let panel = try #require(island.panel)
+    let frame = panel.frame
+    island.setExpanded(true)
+    let content = try #require(panel.contentView)
+    #expect(island.expanded && panel.isVisible && island.paneMounted)
+    #expect(panel.ignoresMouseEvents)
+    if island.layout.hasHardwareNotch && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        #expect(content.layer?.mask != nil)
+        #expect(content.subviews.count == 1)
+    }
+    island.setExpanded(false)
+    island.setExpanded(true)
+    try await Task.sleep(for: .milliseconds(520))
+    #expect(panel.contentView === content)
+    #expect(content.layer?.mask == nil)
+    #expect(island.expanded && island.paneMounted && panel.isVisible)
+    #expect(panel.frame == frame)
+    island.setExpanded(false)
+    try await Task.sleep(for: .milliseconds(750))
+    island.discardIdleSurface()
+    #expect(panel.contentView == nil && !panel.isVisible)
+    #expect(!island.paneMounted && !island.preparingOverview)
+}
+
+@Test @MainActor func leavingDuringDwellDoesNotOpenOrRetainTheOverview() async throws {
+    _ = NSApplication.shared
+    guard !NSScreen.screens.isEmpty else { return }
+    let suite = "BrimDwell.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let preferences = Preferences(defaults: defaults)
+    preferences.showOnExternal = true
+    preferences.bluetoothBatteries = false
+    preferences.openWhenIdle = true
+    let island = NotchController()
+    let media = MediaService(defaults: defaults)
+    defer { island.stop(); media.stop() }
+    island.previewPointer = CGPoint(x: -9999, y: -9999)
+    island.start(preferences: preferences, status: SystemStatus(), media: media)
+    let screen = try #require(island.displayFrame)
+    let region = island.layout.idleHoverFrame(on: screen)
+    island.previewPointer = CGPoint(x: region.midX, y: region.midY)
+    island.updateInteraction()
+    try await Task.sleep(for: .milliseconds(210))
+    island.previewPointer = CGPoint(x: screen.midX, y: screen.midY)
+    island.updateInteraction()
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(!island.preparingOverview && !island.expanded && !island.paneMounted)
+    #expect(island.panel?.isVisible == false)
+    #expect(island.ignoresMouseEvents && !island.tracksPointerContinuously)
+}

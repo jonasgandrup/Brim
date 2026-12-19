@@ -6,6 +6,54 @@ private final class IslandHostingView: NSHostingView<IslandView> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
+/// A cold, direct opening has no hover dwell in which to lay out the
+/// collapsed tree. Let Core Animation start at the hardware cutout while
+/// SwiftUI builds the actual pane once, at its expanded size.
+private final class IslandEntrance: NSView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    func begin(on panel: NSPanel, layout: IslandLayout) {
+        wantsLayer = true
+        panel.contentView = self
+        guard let layer else { return }
+        let aperture = CALayer()
+        aperture.backgroundColor = NSColor.black.cgColor
+        aperture.anchorPoint = CGPoint(x: 0.5, y: 1)
+        aperture.position = CGPoint(x: bounds.midX, y: bounds.maxY)
+        aperture.bounds = bounds
+        aperture.cornerRadius = 34
+        aperture.cornerCurve = .continuous
+        aperture.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        layer.mask = aperture
+        layer.backgroundColor = NSColor.black.cgColor
+        let opening = CASpringAnimation(keyPath: "bounds.size")
+        opening.fromValue = NSValue(size: layout.surfaceSize(for: .hidden))
+        opening.toValue = NSValue(size: layout.expandedSize)
+        opening.stiffness = 340
+        opening.damping = 31
+        opening.duration = 0.38
+        aperture.add(opening, forKey: "opening")
+        panel.alphaValue = 1
+        panel.orderFrontRegardless()
+        CATransaction.flush()
+    }
+
+    func install(_ view: NSView) {
+        view.frame = bounds
+        view.autoresizingMask = [.width, .height]
+        addSubview(view)
+        // The real surface now supplies the opaque black and the fitted
+        // corners. Leave no persistent mask or offscreen rendering pass.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.backgroundColor = nil
+        CATransaction.commit()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            self?.layer?.mask = nil
+        }
+    }
+}
+
 /// Owns the native panel and its display geometry. A new display never inherits the
 /// previous window's delayed hide or key observer.
 @MainActor @Observable final class IslandWindowHost {
@@ -64,6 +112,13 @@ private final class IslandHostingView: NSHostingView<IslandView> {
         }
     }
 
+    func beginDirectOpening() -> Bool {
+        guard !hasContent, layout.hasHardwareNotch, let panel, !panel.isVisible,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return false }
+        IslandEntrance(frame: CGRect(origin: .zero, size: panel.frame.size)).begin(on: panel, layout: layout)
+        return true
+    }
+
     /// Keep a stable panel for geometry and pointer routing, but don't build a
     /// SwiftUI tree for an island that has never been displayed on this screen.
     func mount(edge: PointerEdge?, content: () -> IslandView) {
@@ -72,7 +127,11 @@ private final class IslandHostingView: NSHostingView<IslandView> {
         let hosting = IslandHostingView(rootView: content())
         // SwiftUI's intrinsic minimum must not enlarge the collapsed NSPanel.
         hosting.sizingOptions = []
-        panel.contentView = hosting
+        if let entrance = panel.contentView as? IslandEntrance {
+            entrance.install(hosting)
+        } else {
+            panel.contentView = hosting
+        }
         edge?.watch(hosting)
         let frame = layout.panelFrame(on: displayFrame)
         if panel.frame != frame { panel.setFrame(frame, display: false) }

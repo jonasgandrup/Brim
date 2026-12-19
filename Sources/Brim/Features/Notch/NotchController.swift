@@ -86,7 +86,13 @@ final class NotchController {
     var displayFrame: CGRect? { windowHost.displayFrame }
     private var collapseTask: Task<Void, Never>?
     private(set) var quickOpen = false
-    private var hoverTask: Task<Void, Never>?
+    private var hoverTask: Task<Void, Never>? {
+        didSet { if preparingHover { preparingHover = false } }
+    }
+    private var preparingHover = false
+    var preparingOverview: Bool {
+        preparingHover && !expanded && displayedTab == .music && feedback == nil && !dropTargeted
+    }
     private var observers: [NSObjectProtocol] = []
     private var keyMonitor: Any?
     @ObservationIgnored private var globalMouseMonitor: Any?
@@ -129,8 +135,12 @@ final class NotchController {
     var paneFitsContent: Bool { !(dropTargeted && dropIsFiles && airDropAvailable) }
     func receivePaneHeight(_ height: CGFloat) {
         // Unmounting the content after a collapse mustn't teach the next opening a height of zero.
-        guard expanded, height.isFinite, height > 0 else { return }
+        guard expanded || preparingOverview, height.isFinite, height > 0 else { return }
         guard paneHeight.map({ abs($0 - height) > 0.5 }) ?? true else { return }
+        if !expanded {
+            paneHeight = height
+            return
+        }
         // Only a shrink that actually strands a stationary pointer warrants extra time.
         let point = previewPointer ?? NSEvent.mouseLocation
         let wasInside = pointerInside && containsPointer(point)
@@ -501,7 +511,7 @@ final class NotchController {
         paneTask?.cancel(); displayedTab = selectedTab; paneOpacity = 1
         pointer.stop()
         dragPollTimer?.invalidate(); dragPollTimer = nil; fileDragActive = false; dropTargeted = false
-        collapseTask?.cancel(); hoverTask?.cancel(); hudTask?.cancel(); hud = nil
+        collapseTask?.cancel(); hoverTask?.cancel(); hoverTask = nil; hudTask?.cancel(); hud = nil
         expanded = false; pointerInside = false; suspended = false; hoverIntent.left()
         for observer in observers {
             NotificationCenter.default.removeObserver(observer)
@@ -571,8 +581,12 @@ final class NotchController {
         // One SwiftUI animation owns the shape, content and opacity. No NSWindow animator or I/O here.
         if !value { paneTask?.cancel(); displayedTab = selectedTab; paneOpacity = 1 }
         if value {
-            // Establish the closed geometry before the first expansion animates.
-            mountIslandIfNeeded()
+            // A warm or compact island already has its own SwiftUI spring.
+            // Keep it for notices, drop targets and accessibility as well.
+            if feedback != nil || dropTargeted || fileDragActive || presentation != .hidden ||
+                surfaceAnimationsSuppressed || !windowHost.beginDirectOpening() {
+                mountIslandIfNeeded()
+            }
             hudTask?.cancel(); hud = nil
         }
         // A section that was turned off can't be opened; go to what's happening instead.
@@ -606,7 +620,17 @@ final class NotchController {
         // the opening animation wait for SwiftUI after the dwell has elapsed.
         prepareIslandSurface()
         hoverTask = Task { [weak self] in
-            try? await Task.sleep(until: deadline, clock: .continuous)
+            // Only prepare a likely overview after the pointer has settled.
+            // Other panes can register observers or start work on appearance.
+            if target == .music {
+                do { try await Task.sleep(until: deadline - .milliseconds(130), clock: .continuous) }
+                catch { return }
+                if let self, self.pointerInside, !self.expanded, self.availability == .ready,
+                   self.systemMenuDepth == 0, NSEvent.pressedMouseButtons == 0, !self.paneMounted {
+                    self.preparingHover = true
+                }
+            }
+            try? await Task.sleep(until: deadline, tolerance: .milliseconds(2), clock: .continuous)
             guard !Task.isCancelled, let self else { return }
             self.hoverTask = nil
             let point = self.previewPointer ?? NSEvent.mouseLocation

@@ -52,22 +52,18 @@ struct IslandView: View {
             .frame(width: size.width, height: layout.headerHeight)
             .frame(width: size.width, height: size.height, alignment: .top)
             .overlay(alignment: .top) {
-                if controller.paneMounted || controller.feedback != nil || controller.dropTargeted {
-                    let notice = controller.showsNotice
-                    let paneWidth = layout.size(for: expansion).width
-                    expandedPane
-                        .fixedSize(horizontal: false, vertical: !notice && controller.paneFitsContent)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                            if !controller.showsNotice { controller.receivePaneHeight(height) }
-                        }
-                        .frame(width: paneWidth - 2 * IslandLayout.paneInset,
-                               height: notice ? IslandLayout.noticeContentHeight : IslandLayout.paneMaxHeight, alignment: .top)
-                        .padding(.top, layout.headerHeight + IslandLayout.paneTopGap)
-                        .modifier(IslandReveal(progress: controller.expanded ? 1 : 0, start: 0.58))
-                        .offset(y: controller.expanded || reduceMotion ? 0 : -5)
-                        .allowsHitTesting(controller.expanded)
-                        .accessibilityHidden(!controller.expanded)
+                // Keep the reveal modifier alive while the pane is absent so
+                // the first insertion follows the same spring as a reopen.
+                ZStack(alignment: .top) {
+                    if controller.paneMounted || controller.preparingOverview || controller.feedback != nil || controller.dropTargeted {
+                        IslandPane(controller: controller, preferences: preferences, status: status, media: media)
+                            .transition(.identity)
+                    }
                 }
+                .modifier(IslandReveal(progress: controller.expanded ? 1 : 0, start: 0.58))
+                .offset(y: controller.expanded || reduceMotion ? 0 : -5)
+                .allowsHitTesting(controller.expanded)
+                .accessibilityHidden(!controller.expanded)
             }
             .overlay(alignment: .topLeading) { playerArtwork(width: size.width, mode: mode) }
         .background { IslandGlass(shape: surface) }
@@ -130,19 +126,38 @@ struct IslandView: View {
             .opacity(opacity).allowsHitTesting(false).accessibilityHidden(true)
         }
     }
+}
 
-    // MARK: Expanded
+private struct IslandPane: View {
+    let controller: NotchController
+    let preferences: Preferences
+    let status: SystemStatus
+    let media: MediaService
+
+    var body: some View {
+        let layout = controller.layout
+        let notice = controller.showsNotice
+        let width = layout.size(for: controller.expansion).width
+        expandedPane
+            .fixedSize(horizontal: false, vertical: !notice && controller.paneFitsContent)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                if !controller.showsNotice { controller.receivePaneHeight(height) }
+            }
+            .frame(width: width - 2 * IslandLayout.paneInset,
+                   height: notice ? IslandLayout.noticeContentHeight : IslandLayout.paneMaxHeight, alignment: .top)
+            .padding(.top, layout.headerHeight + IslandLayout.paneTopGap)
+    }
 
     private var expandedPane: some View {
         VStack(spacing: IslandLayout.tabGap) {
-            if controller.paneMounted && controller.feedback == nil {
+            if (controller.paneMounted || controller.preparingOverview) && controller.feedback == nil {
                 IslandSections(controller: controller, preferences: preferences)
                     .modifier(IslandReveal(progress: controller.expanded ? 1 : 0, start: 0.88))
             }
             if let feedback = controller.feedback { feedbackContent(feedback) }
             else if controller.dropTargeted && controller.dropIsFiles && controller.airDropAvailable {
                 DropZonesView(zone: controller.dropZone).frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if controller.paneMounted {
+            } else if controller.paneMounted || controller.preparingOverview {
                 IslandPaneContent(controller: controller, preferences: preferences, status: status, media: media)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .opacity(controller.paneOpacity)
@@ -222,7 +237,7 @@ private struct IslandPaneContent: View {
                 // Nothing playing: a calm glance at the time, the next event and the battery instead of an empty player.
                 IslandOverview(status: status, calendar: controller.calendar, media: media, mediaEnabled: preferences.mediaEnabled,
                                connectMedia: { controller.connectMedia() }, allowPlayers: { controller.allowPlayerAccess() })
-                    .task {
+                    .task(id: controller.expanded) {
                         if preferences.mediaEnabled && controller.expanded { media.checkIdleSession() }
                     }
             } else {
@@ -469,18 +484,19 @@ private struct ActivitySplit: View, Animatable {
         set { progress = newValue }
     }
     var body: some View {
-        Canvas { context, size in
-            guard progress > 0.001 else { return }
-            context.addFilter(.alphaThreshold(min: 0.5, color: .black))
-            context.addFilter(.blur(radius: 3.5))
-            context.drawLayer { layer in
-                // The canvas starts one bubble inside the island, whose rounded end this repeats.
-                layer.fill(Path(roundedRect: CGRect(x: -side, y: 0, width: side * 2, height: side), cornerRadius: side / 2), with: .color(.black))
-                let travel = progress * (side + gap)
-                layer.fill(Path(ellipseIn: CGRect(x: travel, y: 0, width: side, height: side)), with: .color(.black))
+        if progress > 0.001 {
+            Canvas { context, size in
+                context.addFilter(.alphaThreshold(min: 0.5, color: .black))
+                context.addFilter(.blur(radius: 3.5))
+                context.drawLayer { layer in
+                    // The canvas starts one bubble inside the island, whose rounded end this repeats.
+                    layer.fill(Path(roundedRect: CGRect(x: -side, y: 0, width: side * 2, height: side), cornerRadius: side / 2), with: .color(.black))
+                    let travel = progress * (side + gap)
+                    layer.fill(Path(ellipseIn: CGRect(x: travel, y: 0, width: side, height: side)), with: .color(.black))
+                }
             }
+            .frame(width: side + gap + side, height: side)
         }
-        .frame(width: side + gap + side, height: side)
     }
 }
 

@@ -3,8 +3,6 @@ import SwiftUI
 struct CompactIsland: View {
     let controller: NotchController
     let media: MediaService
-    private var layout: IslandLayout { controller.layout }
-    private var countdown: IslandTimer { controller.countdown }
 
     var body: some View {
         let activity = controller.expanded || controller.hud != nil ? nil : controller.compactActivities.primary
@@ -13,19 +11,13 @@ struct CompactIsland: View {
             if controller.expanded { controller.setExpanded(false) }
             else { controller.clickCompactActivity(controller.compactTab) }
         } label: {
-            HStack(spacing: 0) {
-                leading(activity).frame(width: 38, height: layout.headerHeight)
-                Spacer(minLength: 0)
-                if layout.hasHardwareNotch {
-                    Color.black.frame(width: layout.cutoutWidth, height: layout.menuBarHeight)
-                } else {
-                    Text(controller.hud?.label ?? "")
-                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                        .lineLimit(1).contentTransition(.opacity).frame(maxWidth: .infinity)
-                }
-                Spacer(minLength: 0)
-                trailing(activity).frame(width: 38, height: layout.headerHeight)
-            }.padding(.horizontal, 8).contentShape(Rectangle())
+            if controller.expanded || (activity == nil && controller.hud == nil && controller.feedback == nil) {
+                // Both wings are empty. The window surface already fills the
+                // camera area black, so only the click target is needed.
+                Color.clear.contentShape(Rectangle())
+            } else {
+                CompactWings(controller: controller, media: media, activity: activity)
+            }
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label(activity))
@@ -44,11 +36,33 @@ struct CompactIsland: View {
         case .transfers: return Text("Activity")
         }
     }
+}
+
+private struct CompactWings: View {
+    let controller: NotchController
+    let media: MediaService
+    let activity: CompactActivities.Activity?
+    private var layout: IslandLayout { controller.layout }
+    private var countdown: IslandTimer { controller.countdown }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            leading(activity).frame(width: 38, height: layout.headerHeight)
+            Spacer(minLength: 0)
+            if layout.hasHardwareNotch {
+                Color.black.frame(width: layout.cutoutWidth, height: layout.menuBarHeight)
+            } else {
+                Text(controller.hud?.label ?? "")
+                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                    .lineLimit(1).contentTransition(.opacity).frame(maxWidth: .infinity)
+            }
+            Spacer(minLength: 0)
+            trailing(activity).frame(width: 38, height: layout.headerHeight)
+        }.padding(.horizontal, 8).contentShape(Rectangle())
+    }
 
     @ViewBuilder private func leading(_ activity: CompactActivities.Activity?) -> some View {
-        if controller.expanded {
-            Color.clear
-        } else if let hud = controller.hud {
+        if let hud = controller.hud {
             if let battery = hud.battery {
                 BatteryGlyph(level: battery, charging: hud.charging, height: 11, tint: hud.tint)
             } else { symbol(hud.symbol, hud.tint) }
@@ -75,9 +89,7 @@ struct CompactIsland: View {
     }
 
     @ViewBuilder private func trailing(_ activity: CompactActivities.Activity?) -> some View {
-        if controller.expanded {
-            Color.clear
-        } else if let hud = controller.hud {
+        if let hud = controller.hud {
             if let battery = hud.battery {
                 Text("\(battery)%").font(.system(size: 12, weight: .semibold, design: .rounded))
                     .monospacedDigit().foregroundStyle(hud.tint).minimumScaleFactor(0.7)
