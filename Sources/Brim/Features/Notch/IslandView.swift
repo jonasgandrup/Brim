@@ -1,6 +1,16 @@
 import SwiftUI
 
 struct IslandView: View {
+    /// Resolve generic SwiftUI type metadata once on a worker. No view
+    /// instances, AppKit calls or live pane subscriptions are needed.
+    private static let preparation = Task.detached(priority: .utility) {
+        [IslandView.Body.self, CompactIsland.Body.self, IslandPane.Body.self,
+         IslandSections.Body.self, IslandTabBar.Body.self, IslandPaneContent.Body.self,
+         IslandOverview.Body.self, NowPlayingPane.Body.self] as [Any.Type]
+    }
+    static func prepareTypes() { _ = preparation }
+
+
     let controller: NotchController
     let preferences: Preferences
     let status: SystemStatus
@@ -15,10 +25,6 @@ struct IslandView: View {
             bottomTrailingRadius: radius,
             topTrailingRadius: layout.hasHardwareNotch ? 0 : radius,
             style: .continuous)
-    }
-    /// Whether the compact island's leading side is the artwork rather than another activity's symbol.
-    private var compactShowsArtwork: Bool {
-        controller.hud == nil && controller.compactActivities.primary == .media
     }
     private var expandedShowsArtwork: Bool {
         controller.expanded && controller.feedback == nil && controller.displayedTab == .music &&
@@ -47,7 +53,7 @@ struct IslandView: View {
         let size = CGSize(width: base.width + (swell ? 8 : 0), height: base.height + (swell ? 2 : 0))
         // Keep the detached circle stationary as the main surface swells under the pointer.
         let offset = layout.bubbleOffset - (swell ? 4 : 0)
-        CompactIsland(controller: controller, media: media)
+        CompactIsland(controller: controller, media: media, primary: activities.primary)
             .opacity(mode == .hidden ? 0 : controller.surfaceReveal)
             .frame(width: size.width, height: layout.headerHeight)
             .frame(width: size.width, height: size.height, alignment: .top)
@@ -65,7 +71,7 @@ struct IslandView: View {
                 .allowsHitTesting(controller.expanded)
                 .accessibilityHidden(!controller.expanded)
             }
-            .overlay(alignment: .topLeading) { playerArtwork(width: size.width, mode: mode) }
+            .overlay(alignment: .topLeading) { playerArtwork(width: size.width, compact: mode == .compact && controller.hud == nil && activities.primary == .media) }
         .background { IslandGlass(shape: surface) }
         .clipShape(surface)
         // The island's own shape takes clicks; set before the activity bubble, which sits outside it and has its own.
@@ -108,9 +114,8 @@ struct IslandView: View {
         .accessibilityAction(named: controller.expanded ? "Collapse" : "Expand") { controller.setExpanded(!controller.expanded) }
     }
 
-    @ViewBuilder private func playerArtwork(width: CGFloat, mode: IslandPresentation) -> some View {
+    @ViewBuilder private func playerArtwork(width: CGFloat, compact: Bool) -> some View {
         let open = expandedShowsArtwork
-        let compact = mode == .compact && compactShowsArtwork
         if open || compact {
             let geometry = PlayerGeometry(layout: layout, width: width, expanded: open, tabs: controller.visibleTabs.count > 1)
             let opacity = open ? controller.paneOpacity : controller.surfaceReveal

@@ -18,7 +18,7 @@ import AppKit
             if window?.isVisible == true { window?.orderOut(nil) }
             return
         }
-        let window = self.window ?? make()
+        let window = self.window ?? make(frame: frame)
         if frame != window.frame && placement != SensorPlacement(requested: frame, actual: window.frame) {
             window.setFrame(frame, display: false)
             placement = SensorPlacement(requested: frame, actual: window.frame)
@@ -28,8 +28,8 @@ import AppKit
     }
     func remove() { window?.orderOut(nil); window = nil; placement = nil }
 
-    private func make() -> FloatingPanel {
-        let window = FloatingPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    private func make(frame: CGRect) -> FloatingPanel {
+        let window = FloatingPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         window.isOpaque = false; window.hasShadow = false; window.animationBehavior = .none
         window.backgroundColor = NSColor.black.withAlphaComponent(0.01)
         // Where the island is, on every Space, and out of Mission Control and the window cycle, like the island.

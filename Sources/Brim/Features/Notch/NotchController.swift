@@ -65,7 +65,13 @@ final class NotchController {
     var layout: IslandLayout { windowHost.layout }
     var panel: NSPanel? { windowHost.panel }
     var displayFrame: CGRect? { windowHost.displayFrame }
-    @ObservationIgnored private lazy var dwell = IslandHover { [weak self] in self?.preparingHover = $0 }
+    @ObservationIgnored private lazy var dwell = IslandHover { [weak self] preparing in
+        guard let self else { return }
+        self.preparingHover = preparing
+        // Hidden windows may defer their layout until orderFront. Use the
+        // remaining dwell to measure the invisible pane on an intended hover.
+        if self.preparingOverview { self.panel?.contentView?.layoutSubtreeIfNeeded() }
+    }
     private var preparingHover = false
     private(set) var quickOpen = false
     var preparingOverview: Bool {
@@ -231,7 +237,7 @@ final class NotchController {
         configureCallbacks()
         if !notifications.active { installObservers() }
         let screenPreferences = [preferences.showOnExternal, preferences.followActiveDisplay]
-        if panel == nil || lastScreenPreferences != screenPreferences { rebuild() }
+        if panel == nil || lastScreenPreferences != screenPreferences { attachDisplay() }
         lastScreenPreferences = screenPreferences
         desktopMotion.start { [weak self] moving in self?.setAway(.desktopMoving, moving) }
         if preferences.calendarPreview { calendar.start() } else { calendar.stop() }
@@ -248,6 +254,9 @@ final class NotchController {
         configureShelfPersistence(preferences.keepShelf)
         startObservingActivities()
         updateInteraction(scheduleHover: false)
+        if panel != nil, preferences.openWhenIdle, !windowHost.hasContent, !ProcessInfo.processInfo.isLowPowerModeEnabled {
+            IslandView.prepareTypes()
+        }
     }
     private func configureCallbacks() {
         clock.onAlarm = { [weak self] in
@@ -496,6 +505,13 @@ final class NotchController {
     func rebuild() {
         // Screen notifications enqueue work on the main actor. stop() may have run since.
         guard notifications.active else { return }
+        attachDisplay()
+        updateInteraction(scheduleHover: false)
+    }
+
+    /// During startup, publish pointer geometry only once, after the services
+    /// and initial activity state have been configured.
+    private func attachDisplay() {
         swipe.begin(over: nil)
         windowHost.detach()
         dwell.cancelOpening(); dwell.left()
@@ -503,10 +519,9 @@ final class NotchController {
         expanded = false; pointerInside = false
         guard let preferences, status != nil, media != nil, preferences.notchEnabled, let screen = windowHost.targetScreen(for: preferences) else {
             // No display to show on: nothing should go on hit-testing or listening for the one that went away.
-            updateInteraction(scheduleHover: false); return
+            return
         }
         windowHost.attach(to: screen) { [weak self] in self?.keys.stop() }
-        updateInteraction(scheduleHover: false)
     }
     /// Prepare closed geometry during hover dwell without mounting live panes.
     func prepareIslandSurface() {

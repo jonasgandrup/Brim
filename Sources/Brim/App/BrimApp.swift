@@ -9,7 +9,7 @@ enum BrimApp {
         // Writing to a helper process that just exited must fail with an error, not terminate Brim.
         signal(SIGPIPE, SIG_IGN)
         let application = NSApplication.shared
-        application.setActivationPolicy(.accessory)
+        if application.activationPolicy() != .accessory { application.setActivationPolicy(.accessory) }
         application.delegate = delegate
         application.run()
     }

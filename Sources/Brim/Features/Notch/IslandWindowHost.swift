@@ -71,6 +71,9 @@ private final class IslandHostingView: NSHostingView<IslandView> {
         let hosting = IslandHostingView(rootView: content())
         // SwiftUI's intrinsic minimum must not enlarge the collapsed NSPanel.
         hosting.sizingOptions = []
+        // The panel has a fixed size. Start with its final proposal instead
+        // of asking SwiftUI to lay out an empty frame during attachment.
+        hosting.frame = CGRect(origin: .zero, size: panel.frame.size)
         panel.contentView = hosting
         edge?.watch(hosting)
         let frame = layout.panelFrame(on: displayFrame)

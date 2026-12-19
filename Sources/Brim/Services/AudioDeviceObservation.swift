@@ -9,7 +9,12 @@ final class AudioDeviceObservation {
     private let task: Task<Void, Never>
 
     init(_ selectors: [AudioObjectPropertySelector],
-         receive: @escaping @MainActor @Sendable (Event) -> Void) {
+         receive: @escaping @MainActor @Sendable (Event) async -> Void) {
+        // Await each delivery before draining the next event. A slow device query
+        // cannot reorder the baseline or leave a burst of reads on the main actor.
+        let deliver: @MainActor @Sendable (Event) async -> Void = { event in
+            if !Task.isCancelled { await receive(event) }
+        }
         task = Task.detached(priority: .userInitiated) {
             guard !Task.isCancelled else { return }
             // Notifications contain no values. One outstanding read of the
@@ -32,11 +37,11 @@ final class AudioDeviceObservation {
                     AudioObjectRemovePropertyListenerBlock(system, &address, queue, listener)
                 }
             }
-            await MainActor.run { if !Task.isCancelled { receive(.initial) } }
+            await deliver(.initial)
             guard !installed.isEmpty else { return }
             for await _ in events {
                 guard !Task.isCancelled else { return }
-                await MainActor.run { if !Task.isCancelled { receive(.changed) } }
+                await deliver(.changed)
             }
         }
     }

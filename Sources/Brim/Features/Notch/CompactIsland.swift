@@ -3,9 +3,10 @@ import SwiftUI
 struct CompactIsland: View {
     let controller: NotchController
     let media: MediaService
+    let primary: CompactActivities.Activity?
 
     var body: some View {
-        let activity = controller.expanded || controller.hud != nil ? nil : controller.compactActivities.primary
+        let activity = controller.expanded || controller.hud != nil ? nil : primary
         Button {
             guard !controller.recentlyForceClicked else { return }
             if controller.expanded { controller.setExpanded(false) }

@@ -12,7 +12,7 @@ on:
         options:
           - historical
           - main
-          - trace
+          - before-launch-changes
           - skip
           - startup-only
           - suite
@@ -24,7 +24,7 @@ on:
           - island-memory
 jobs:
   build-and-test:
-    if: github.event_name != 'workflow_dispatch' || contains(fromJSON('["historical", "main", "skip"]'), inputs.comparison)
+    if: github.event_name != 'workflow_dispatch' || contains(fromJSON('["historical", "main", "before-launch-changes", "skip"]'), inputs.comparison)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -61,7 +61,7 @@ jobs:
       - name: Alternate original and optimized release apps
         run: python3 scripts/comparison/compare-mac.py
   performance-regression:
-    if: github.event_name == 'workflow_dispatch' && inputs.comparison != 'skip' && inputs.comparison != 'trace'
+    if: github.event_name == 'workflow_dispatch' && inputs.comparison != 'skip'
     runs-on: macos-latest
     timeout-minutes: 25
     steps:
@@ -72,8 +72,11 @@ jobs:
       - name: Check paired release medians against main
         if: inputs.comparison == 'main'
         run: python3 scripts/comparison/regression.py --rounds 2 --base origin/main
+      - name: Compare with the last build before the startup and island changes
+        if: inputs.comparison == 'before-launch-changes'
+        run: python3 scripts/comparison/regression.py --rounds 2 --base 6a111234cdd6118449df0574424bfab323732703
       - name: Rerun one comparison against main
-        if: inputs.comparison != 'main' && inputs.comparison != 'historical'
+        if: inputs.comparison != 'main' && inputs.comparison != 'historical' && inputs.comparison != 'before-launch-changes'
         env:
           MODE: ${{ inputs.comparison }}
         run: python3 scripts/comparison/regression.py --rounds 2 --base origin/main --mode "$MODE"
@@ -85,10 +88,3 @@ jobs:
         with:
           name: performance-samples
           path: dist/performance.json
-
-  trace:
-    if: github.event_name == 'workflow_dispatch' && inputs.comparison == 'trace'
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: python3 scripts/comparison/trace.py

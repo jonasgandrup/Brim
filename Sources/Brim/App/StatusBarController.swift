@@ -53,7 +53,16 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         // Actions and keyboard equivalents are available immediately. AppKit
         // asks for a fresh menu before display, including its SF Symbols.
         rebuildMenu(forDisplay: false)
-        installApplicationMenu()
+        // The global shortcuts and status menu work while another app is active.
+        // Edit and window commands first matter when Brim takes focus, including
+        // a nonactivating island text field that becomes key without activation.
+        if NSApp.isActive || NSApp.keyWindow != nil {
+            installApplicationMenu()
+        } else {
+            for name in [NSApplication.willBecomeActiveNotification, NSWindow.didBecomeKeyNotification] {
+                NotificationCenter.default.addObserver(self, selector: #selector(needsApplicationMenu), name: name, object: nil)
+            }
+        }
         observeStatus()
     }
     /// Optional readout beside the icon: battery, or the running timer or stopwatch.
@@ -133,6 +142,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         if button.attributedTitle.string != title.string || button.imagePosition != .imageLeft {
             button.attributedTitle = title; button.imagePosition = .imageLeft; item.length = NSStatusItem.variableLength
         }
+    }
+    @objc private func needsApplicationMenu(_ notification: Notification) {
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: NSApplication.willBecomeActiveNotification, object: nil)
+        center.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+        installApplicationMenu()
     }
     private func installApplicationMenu() {
         let main = NSMenu()
