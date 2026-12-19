@@ -93,29 +93,30 @@ struct FileCollection: NSViewRepresentable {
     }
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let collection = scroll.documentView as? ShelfCollectionView else { return }
-        let urls = shelf.files.map(\.url)
-        if context.coordinator.urls != urls {
-            context.coordinator.urls = urls; collection.reloadData()
+        let files = shelf.files
+        if context.coordinator.files != files {
+            context.coordinator.files = files
+            collection.reloadData()
         }
-        let paths = Set(urls.enumerated().compactMap { shelf.selectedURLs.contains($0.element) ? IndexPath(item: $0.offset, section: 0) : nil })
+        let paths = Set(shelf.selectedIndexes.map { IndexPath(item: $0, section: 0) })
         if collection.selectionIndexPaths != paths { collection.selectionIndexPaths = paths }
     }
     @MainActor final class Coordinator: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate {
         let shelf: FileShelf
-        var urls: [URL] = []
+        var files: [ShelfFile] = []
         weak var collection: NSCollectionView?
         init(shelf: FileShelf) { self.shelf = shelf }
-        func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int { urls.count }
+        func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int { files.count }
         func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
             let item = collectionView.makeItem(withIdentifier: NSUserInterfaceItemIdentifier("file"), for: indexPath) as! ShelfCollectionItem
-            item.tile.url = urls[indexPath.item]; return item
+            item.tile.url = files[indexPath.item].url; return item
         }
         func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) { updateSelection(collectionView) }
         func collectionView(_ collectionView: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) { updateSelection(collectionView) }
-        private func updateSelection(_ view: NSCollectionView) { shelf.select(Set(view.selectionIndexPaths.compactMap { urls.indices.contains($0.item) ? urls[$0.item] : nil })) }
+        private func updateSelection(_ view: NSCollectionView) { shelf.select(Set(view.selectionIndexPaths.compactMap { files.indices.contains($0.item) ? files[$0.item].url : nil })) }
         func collectionView(_ collectionView: NSCollectionView, pasteboardWriterForItemAt indexPath: IndexPath) -> NSPasteboardWriting? {
-            guard urls.indices.contains(indexPath.item), FileManager.default.fileExists(atPath: urls[indexPath.item].path) else { return nil }
-            return urls[indexPath.item] as NSURL
+            guard files.indices.contains(indexPath.item), FileManager.default.fileExists(atPath: files[indexPath.item].url.path) else { return nil }
+            return files[indexPath.item].url as NSURL
         }
     }
 }

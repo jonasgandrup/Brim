@@ -65,6 +65,17 @@ import AppKit
                 return shelf.files.count
             }
         }
+        let largeShelf = FileShelf()
+        precondition(largeShelf.add(Array(urls.prefix(1000))) == 1000)
+        await measure("shelf_select_20_of_1000") {
+            var selected = 0
+            for i in 0..<20 {
+                largeShelf.select([urls[i], urls[999 - i]])
+                selected += largeShelf.availableSelection.count
+            }
+            precondition(selected == 40)
+            return selected
+        }
         let suite = "Brim.Bench." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -142,13 +153,16 @@ import AppKit
         }
         let titles = (0..<200).map { "Proposal \($0) - Budget draft - September" }
         await measure("search_200") {
+            #if !ORIGINAL_BRIM
+            let prepared = titles.map { SwitcherFilter.Text(title: $0, app: "TextEdit") }
+            #endif
             var matches = 0
             for query in ["b", "bu", "bud", "budg", "budge", "budget"] {
                 #if ORIGINAL_BRIM
                 matches += titles.filter { SwitcherFilter.matches(query: query, title: $0, app: "TextEdit") }.count
                 #else
                 let filter = SwitcherFilter(query: query)
-                matches += titles.filter { filter.matches(title: $0, app: "TextEdit") }.count
+                matches += prepared.filter(filter.matches).count
                 #endif
             }
             precondition(matches == 1200)

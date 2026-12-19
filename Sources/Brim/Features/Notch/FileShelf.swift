@@ -5,7 +5,25 @@ import UniformTypeIdentifiers
 /// Stores file references only. Adding/removing an item never copies, moves or deletes the source.
 @MainActor @Observable
 final class FileShelf {
-    private(set) var files: [ShelfFile] = [] { didSet { if files != oldValue { save() } } }
+    private(set) var files: [ShelfFile] = [] {
+        didSet {
+            guard files != oldValue else { return }
+            cachedPositions = nil
+            save()
+        }
+    }
+
+    /// The collection can report many selection changes between edits. Build
+    /// the lookup on first use and invalidate it alongside bookmark persistence.
+    @ObservationIgnored private var cachedPositions: [URL: Int]?
+    private var positions: [URL: Int] {
+        if let cachedPositions { return cachedPositions }
+        let index = Dictionary(files.enumerated().lazy.map { ($0.element.url, $0.offset) },
+                               uniquingKeysWith: { first, _ in first })
+        cachedPositions = index
+        return index
+    }
+
     /// When set, the shelf remembers its files across relaunches as bookmarks (references that follow a
     /// moved or renamed file), never as copies. Clearing it forgets the saved list.
     @ObservationIgnored var persistence: UserDefaults? {
@@ -25,11 +43,38 @@ final class FileShelf {
     var compressing = false
     let actions: FileShelfActions
     init() { actions = FileShelfActions(); actions.shelf = self }
+    /// Keep shelf order for Quick Look, sharing and batch actions. Large
+    /// selections are cheaper to scan once than to collect and sort.
+    var selectedIndexes: [Int] {
+        let selection = selectedURLs
+        guard !selection.isEmpty else { return [] }
+        let snapshot = files
+        if selection.count > snapshot.count / 4 {
+            return snapshot.indices.filter { selection.contains(snapshot[$0].url) }
+        }
+        let index = positions
+        return selection.compactMap { index[$0] }.sorted()
+    }
+
     var availableSelection: [URL] {
-        let selected = selectedURLs.isEmpty ? files.prefix(1).map(\.url) : files.filter { selectedURLs.contains($0.url) }.map(\.url)
+        let snapshot = files
+        let selected = selectedURLs.isEmpty ? snapshot.prefix(1).map(\.url) : selectedIndexes.map { snapshot[$0].url }
         return selected.filter { FileManager.default.fileExists(atPath: $0.path) }
     }
-    func select(_ urls: Set<URL>) { selectedURLs = Set(urls.map(\.standardizedFileURL)).intersection(Set(files.map(\.url))) }
+
+    func select(_ urls: Set<URL>) {
+        if urls.isEmpty {
+            if !selectedURLs.isEmpty { selectedURLs.removeAll() }
+            return
+        }
+        let index = positions
+        let snapshot = files
+        let valid = Set(urls.compactMap { url -> URL? in
+            guard let position = index[url] ?? index[url.standardizedFileURL] else { return nil }
+            return snapshot[position].url
+        })
+        if valid != selectedURLs { selectedURLs = valid }
+    }
     func removeSelection() { files.removeAll { selectedURLs.contains($0.url) }; selectedURLs.removeAll() }
     @discardableResult func add(_ urls: [URL]) -> Int {
         let next = ShelfFile.adding(urls, to: files)
@@ -42,10 +87,11 @@ final class FileShelf {
     func remove(_ file: ShelfFile) { files.removeAll { $0.id == file.id }; selectedURLs.remove(file.url) }
     /// Points an existing shelf entry at a renamed file, keeping its place and selection.
     func replace(_ old: URL, with new: URL) {
+        let previous = old.standardizedFileURL
+        guard let index = positions[previous] else { return }
         let normalized = new.standardizedFileURL
-        guard let index = files.firstIndex(where: { $0.url == old.standardizedFileURL }) else { return }
         files[index] = ShelfFile(url: normalized)
-        if selectedURLs.remove(old.standardizedFileURL) != nil { selectedURLs.insert(normalized) }
+        if selectedURLs.remove(previous) != nil { selectedURLs.insert(normalized) }
     }
     func clear() { files.removeAll(); selectedURLs.removeAll(); message = nil }
     private func save() {

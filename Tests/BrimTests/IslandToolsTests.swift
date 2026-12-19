@@ -273,7 +273,7 @@ private func runBrimCommand(_ arguments: [String], brimRunning: Bool = true) thr
     shelf.select(Set(urls.prefix(2)))
     #expect(shelf.availableSelection == Array(urls.prefix(2)))
     let coordinator = FileCollection.Coordinator(shelf: shelf)
-    coordinator.urls = urls
+    coordinator.files = shelf.files
     let collection = ShelfCollectionView()
     let writers = (0..<2).compactMap { coordinator.collectionView(collection, pasteboardWriterForItemAt: IndexPath(item: $0, section: 0)) }
     let board = NSPasteboard.withUniqueName()
@@ -499,4 +499,32 @@ private func alarmDefaults(saved: Date, repeating: AlarmRepeat) throws -> (UserD
     #expect(shelf.add([file]) == 0)
     #expect(shelf.files.map(\.url) == [file])
     shelf.clear()
+}
+
+@Test @MainActor func shelfSelectionKeepsOrderThroughEditsAndIgnoresMissingFiles() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let urls = (0..<14).map { directory.appendingPathComponent("item-\($0)").standardizedFileURL }
+    for url in urls { try Data().write(to: url) }
+
+    let shelf = FileShelf()
+    #expect(shelf.add(Array(urls.prefix(12))) == 12)
+    shelf.select([urls[9], directory.appendingPathComponent("./item-2"), urls[12]])
+    #expect(shelf.selectedIndexes == [2, 9])
+    #expect(shelf.availableSelection == [urls[2], urls[9]])
+    shelf.remove(shelf.files[0])
+    #expect(shelf.selectedIndexes == [1, 8])
+    shelf.replace(urls[9], with: urls[12])
+    #expect(shelf.availableSelection == [urls[2], urls[12]])
+    #expect(shelf.add([urls[13]]) == 1)
+    shelf.select([urls[9], urls[13], urls[12]])
+    #expect(shelf.selectedIndexes == [8, 11])
+    try FileManager.default.removeItem(at: urls[12])
+    #expect(shelf.availableSelection == [urls[13]])
+    shelf.select(Set(urls))
+    #expect(shelf.selectedIndexes == Array(shelf.files.indices))
+    shelf.removeSelection()
+    shelf.select([urls[1]])
+    #expect(shelf.selectedURLs.isEmpty && shelf.availableSelection.isEmpty)
 }
