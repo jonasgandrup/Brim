@@ -291,7 +291,7 @@ private struct PlayerLayout: View {
     #expect(island.globalMouseEvents.isEmpty)
 }
 
-@Test @MainActor func coldOpeningSupportsImmediateReversalAndReleasesItsMask() async throws {
+@Test @MainActor func coldOpeningSupportsImmediateReversalAndReleasesHiddenContent() async throws {
     _ = NSApplication.shared
     guard !NSScreen.screens.isEmpty else { return }
     let suite = "BrimEntrance.\(UUID().uuidString)"
@@ -312,15 +312,11 @@ private struct PlayerLayout: View {
     let content = try #require(panel.contentView)
     #expect(island.expanded && panel.isVisible && island.paneMounted)
     #expect(panel.ignoresMouseEvents)
-    if island.layout.hasHardwareNotch && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-        #expect(content.layer?.mask != nil)
-        #expect(content.subviews.count == 1)
-    }
+    #expect(content is NSHostingView<IslandView>)
     island.setExpanded(false)
     island.setExpanded(true)
     try await Task.sleep(for: .milliseconds(520))
     #expect(panel.contentView === content)
-    #expect(content.layer?.mask == nil)
     #expect(island.expanded && island.paneMounted && panel.isVisible)
     #expect(panel.frame == frame)
     island.setExpanded(false)

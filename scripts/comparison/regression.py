@@ -21,6 +21,7 @@ LIMITS = {
     ("player-first", "displayed_ms"): (0.20, 10),
     ("hover-first", "hover_first_ms"): (0.15, 25),
     ("island-memory", "after_eviction_with_helpers_MiB"): (0.10, 3),
+    ("suite", "island_layout_10"): (0.15, 3),
     ("suite", "suite_cpu"): (0.15, 50),
     ("idle", "settled_cpu_pct"): (0.25, 0.1),
     ("idle", "settled_with_helpers_MiB"): (0.10, 3),

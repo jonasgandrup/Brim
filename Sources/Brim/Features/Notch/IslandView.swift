@@ -237,7 +237,8 @@ private struct IslandPaneContent: View {
                 // Nothing playing: a calm glance at the time, the next event and the battery instead of an empty player.
                 IslandOverview(status: status, calendar: controller.calendar, media: media, mediaEnabled: preferences.mediaEnabled,
                                connectMedia: { controller.connectMedia() }, allowPlayers: { controller.allowPlayerAccess() })
-                    .task(id: controller.expanded) {
+                    // Do not restart the check during a quick reversal.
+                    .task(id: controller.paneMounted) {
                         if preferences.mediaEnabled && controller.expanded { media.checkIdleSession() }
                     }
             } else {

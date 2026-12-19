@@ -581,12 +581,8 @@ final class NotchController {
         // One SwiftUI animation owns the shape, content and opacity. No NSWindow animator or I/O here.
         if !value { paneTask?.cancel(); displayedTab = selectedTab; paneOpacity = 1 }
         if value {
-            // A warm or compact island already has its own SwiftUI spring.
-            // Keep it for notices, drop targets and accessibility as well.
-            if feedback != nil || dropTargeted || fileDragActive || presentation != .hidden ||
-                surfaceAnimationsSuppressed || !windowHost.beginDirectOpening() {
-                mountIslandIfNeeded()
-            }
+            // Establish the closed geometry before the first expansion animates.
+            mountIslandIfNeeded()
             hudTask?.cancel(); hud = nil
         }
         // A section that was turned off can't be opened; go to what's happening instead.
