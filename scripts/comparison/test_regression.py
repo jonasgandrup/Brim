@@ -14,12 +14,18 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(set(MODES), {mode for mode, _ in LIMITS} - {"lid-only"})
 
     def test_opening_samples_are_balanced_without_extending_idle_measurements(self):
-        for mode in ("startup-only", "island-first", "settings-first", "player-first", "hover-first"):
+        for mode in ("startup-only", "essentials-first", "island-first", "settings-first", "player-first", "hover-first"):
             self.assertEqual(repetitions(mode, 2), 20)
             self.assertEqual(repetitions(mode, 24), 24)
         self.assertEqual(repetitions("idle", 2), 2)
         self.assertEqual(repetitions("island-memory", 4), 4)
         self.assertEqual(repetitions("suite", 2), 6)
+
+    def test_essentials_checks_launch_and_direct_opening(self):
+        for name in ("background_ready_ms", "displayed_ms"):
+            metric = ("essentials-first", name)
+            _, flags = self.results(metric, [100, 105], [155, 150])
+            self.assertEqual(flags, ["/".join(metric)])
 
     def test_idle_noise(self):
         _, flags = self.results(("idle", "settled_cpu_pct"), [0, 0], [0.01, 0.03])

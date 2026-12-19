@@ -38,7 +38,9 @@ def prepare(root, ref, *, isolated=False):
         replace(source / "App/AppEnvironment.swift", 'static let smokeSuite = "dk.jonasgandrup.Sense.SmokeTest"',
                 'static let smokeSuite = "dk.jonasgandrup.Sense.Performance"')
         anchor = "        model.preferences.level = .everything"
-        replace(entry, anchor, anchor + '\n        model.preferences.lidEffectEnabled = CommandLine.arguments.contains("--lid-only")')
+        replace(entry, anchor, """
+        model.preferences.level = CommandLine.arguments.contains("--essentials-first") ? .essentials : .everything
+        model.preferences.lidEffectEnabled = CommandLine.arguments.contains("--lid-only")""")
     # A separate launch stops before the smoke flag opens Settings. The
     # standard comparison below retains its original startup and workloads.
     anchor = "        if let page = AppEnvironment.reopensSettingsPage"
@@ -151,7 +153,7 @@ def background(executable, mode="idle", *, observe=None):
                 row["reopen_settings_ms"] = float(reopen)
                 row["later_settings_ms"] = float(cold)
                 row["expand_ms"] = float(expand)
-        expected = {"startup-only": 1, "island-first": 3, "settings-first": 3, "player-first": 3,
+        expected = {"startup-only": 1, "essentials-first": 3, "island-first": 3, "settings-first": 3, "player-first": 3,
                     "hover-first": 3, "lid-only": 9, "island-memory": 12, "idle": 18}[mode]
         status = proc.wait()
         if interruption:

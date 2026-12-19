@@ -12,9 +12,9 @@ on:
         options:
           - historical
           - main
-          - before-launch-changes
           - skip
           - startup-only
+          - essentials-first
           - suite
           - island-first
           - settings-first
@@ -22,9 +22,13 @@ on:
           - hover-first
           - idle
           - island-memory
+      baseline:
+        description: Base commit SHA for main or focused comparisons (blank uses origin/main)
+        type: string
+        required: false
 jobs:
   build-and-test:
-    if: github.event_name != 'workflow_dispatch' || contains(fromJSON('["historical", "main", "before-launch-changes", "skip"]'), inputs.comparison)
+    if: github.event_name != 'workflow_dispatch' || contains(fromJSON('["historical", "main", "skip"]'), inputs.comparison)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -69,17 +73,19 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Check paired release medians against main
-        if: inputs.comparison == 'main'
-        run: python3 scripts/comparison/regression.py --rounds 2 --base origin/main
-      - name: Compare with the last build before the startup and island changes
-        if: inputs.comparison == 'before-launch-changes'
-        run: python3 scripts/comparison/regression.py --rounds 2 --base 6a111234cdd6118449df0574424bfab323732703
-      - name: Rerun one comparison against main
-        if: inputs.comparison != 'main' && inputs.comparison != 'historical' && inputs.comparison != 'before-launch-changes'
+      - name: Compare release builds against the selected baseline
+        if: inputs.comparison != 'historical'
         env:
           MODE: ${{ inputs.comparison }}
-        run: python3 scripts/comparison/regression.py --rounds 2 --base origin/main --mode "$MODE"
+          BASELINE: ${{ inputs.baseline }}
+        run: |
+          if [[ -n "$BASELINE" && ! "$BASELINE" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "Use a full commit SHA for the baseline."
+            exit 1
+          fi
+          args=(--rounds 2 --base "${BASELINE:-origin/main}")
+          if [[ "$MODE" != main ]]; then args+=(--mode "$MODE"); fi
+          python3 scripts/comparison/regression.py "${args[@]}"
       - name: Check paired release medians against the idle optimization baseline
         if: inputs.comparison == 'historical'
         run: python3 scripts/comparison/regression.py --rounds 2

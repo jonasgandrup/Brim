@@ -16,6 +16,8 @@ REPO = HERE.parents[1]
 # differences around the CPU measurement floor from becoming noisy ratios.
 LIMITS = {
     ("startup-only", "background_ready_ms"): (0.15, 25),
+    ("essentials-first", "background_ready_ms"): (0.15, 25),
+    ("essentials-first", "displayed_ms"): (0.20, 10),
     ("island-first", "island_first_ms"): (0.20, 10),
     ("island-first", "displayed_ms"): (0.20, 10),
     ("settings-first", "displayed_ms"): (0.20, 10),
@@ -59,7 +61,8 @@ def evaluate(records):
     return summary, failures
 
 
-MODES = ("suite", "startup-only", "island-first", "settings-first", "player-first", "hover-first", "idle", "island-memory")
+OPENINGS = ("startup-only", "essentials-first", "island-first", "settings-first", "player-first", "hover-first")
+MODES = ("suite", *OPENINGS, "idle", "island-memory")
 
 
 def repetitions(mode, rounds):
@@ -67,7 +70,7 @@ def repetitions(mode, rounds):
         return rounds
     # Fresh process and window server costs vary considerably on hosted Macs.
     # Sample each opening path in both orders ten times before comparing medians.
-    if mode in ("startup-only", "island-first", "settings-first", "player-first", "hover-first"):
+    if mode in OPENINGS:
         return max(20, rounds)
     return max(6, rounds)
 

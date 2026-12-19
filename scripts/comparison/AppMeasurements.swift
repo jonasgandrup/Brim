@@ -33,7 +33,7 @@ import AppKit
     /// a paired UI comparison. Idle and sensor runs still use the real feed.
     static func prepareOpening(_ model: BrimAppModel) {
         let args = CommandLine.arguments
-        guard ["--island-first", "--settings-first", "--hover-first", "--player-first", "--island-memory"].contains(where: args.contains) else { return }
+        guard ["--essentials-first", "--island-first", "--settings-first", "--hover-first", "--player-first", "--island-memory"].contains(where: args.contains) else { return }
         let player = args.contains("--player-first")
         model.media.playersReader = { [] }
         model.media.snapshotReader = {
@@ -99,7 +99,8 @@ import AppKit
             guard model.notch.panel?.contentView == nil else { signal("INTERRUPTED eviction"); return }
             return
         }
-        if args.contains("--island-first") || args.contains("--settings-first") || args.contains("--player-first") {
+        if args.contains("--essentials-first") || args.contains("--island-first") || args.contains("--settings-first") || args.contains("--player-first") {
+            precondition(model.preferences.level == (args.contains("--essentials-first") ? .essentials : .everything))
             try await Task.sleep(for: .milliseconds(500))
             if args.contains("--settings-first") {
                 _ = await showSettings(model)
