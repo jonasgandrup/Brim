@@ -1,5 +1,5 @@
 import unittest
-from regression import LIMITS, evaluate
+from regression import LIMITS, evaluate, repetitions
 
 
 class ComparisonTests(unittest.TestCase):
@@ -9,6 +9,14 @@ class ComparisonTests(unittest.TestCase):
         row = {name: 0.0 for group, name in LIMITS if group == mode}
         return evaluate({mode: {label: [{**row, key: x} for x in values]
                                  for label, values in [("before", before), ("after", after)]}})
+
+    def test_opening_samples_are_balanced_without_extending_idle_measurements(self):
+        for mode in ("island-first", "settings-first", "player-first", "hover-first"):
+            self.assertEqual(repetitions(mode, 2), 20)
+            self.assertEqual(repetitions(mode, 24), 24)
+        self.assertEqual(repetitions("idle", 2), 2)
+        self.assertEqual(repetitions("island-memory", 4), 4)
+        self.assertEqual(repetitions("suite", 2), 6)
 
     def test_idle_noise(self):
         _, flags = self.results(("idle", "settled_cpu_pct"), [0, 0], [0.01, 0.03])

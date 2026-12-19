@@ -59,6 +59,16 @@ def evaluate(records):
     return summary, failures
 
 
+def repetitions(mode, rounds):
+    if mode in ("idle", "lid-only", "island-memory"):
+        return rounds
+    # Fresh process and window server costs vary considerably on hosted Macs.
+    # Sample each opening path in both orders ten times before comparing medians.
+    if mode in ("island-first", "settings-first", "player-first", "hover-first"):
+        return max(20, rounds)
+    return max(6, rounds)
+
+
 def measure(apps, rounds, lid, output):
     compare = runpy.run_path(str(HERE / "compare-mac.py"))
     profile = runpy.run_path(str(HERE.parent / "profile-brim.py"))
@@ -82,10 +92,7 @@ def measure(apps, rounds, lid, output):
         modes.append("lid-only")
     for mode in modes:
         records[mode] = {label: [] for label in apps}
-        # Short interactive paths need more repetitions than the long
-        # idle windows. Always balance the order within each mode.
-        repeats = rounds if mode in ("idle", "lid-only", "island-memory") else max(6, rounds)
-        for index in range(repeats):
+        for index in range(repetitions(mode, rounds)):
             for label in (list(apps) if index % 2 == 0 else reversed(list(apps))):
                 if mode == "suite":
                     row = compare["launch"](apps[label], checks)
