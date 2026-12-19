@@ -10,7 +10,7 @@ import tempfile
 import time
 
 BASE = "520da36d77314f7af36b2d936f19062835c8f564"
-PREVIOUS = "eb555ac12a79e27bcffdd5ef24ddbf424f10c2a9"
+PREVIOUS = "44ae77af2fbb51c2f2c4ca93e9aed1c8a7a96b83"
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 
@@ -33,6 +33,18 @@ def prepare(root, ref):
         model.preferences.showOnExternal = true
         model.preferences.level = .everything
         statusBar = StatusBarController(model: model)""")
+    # A separate launch stops before the smoke flag opens Settings. The
+    # standard comparison below retains its original startup and workloads.
+    anchor = "        if let page = AppEnvironment.reopensSettingsPage"
+    replace(entry, anchor, """
+        if CommandLine.arguments.contains("--measure-background") {
+            Task { @MainActor in
+                try! await AppMeasurements.background(model)
+                NSApp.terminate(nil)
+            }
+            return
+        }
+""" + anchor)
     replace(entry, "        #if DEBUG\n        if AppEnvironment.isSmokeTest {", """
         Task { @MainActor in
             try! await AppMeasurements.run(model)
@@ -46,10 +58,8 @@ def prepare(root, ref):
         # compatibility change from 39c6a92, also present in both newer apps.
         replace(source / "Features/Notch/NowPlayingPane.swift",
                 "set: seek)", "set: { value in seek(value) })")
-    if ref in (BASE, PREVIOUS):
-        flag = "ORIGINAL_BRIM" if ref == BASE else "PREVIOUS_BRIM"
         replace(root / "build.sh", "\nswift build --disable-sandbox --build-system native --cache-path",
-                f"\nswift build -Xswiftc -D{flag} --disable-sandbox --build-system native --cache-path")
+                "\nswift build -Xswiftc -DORIGINAL_BRIM --disable-sandbox --build-system native --cache-path")
 
 
 def build(root, ref):
@@ -82,6 +92,55 @@ def launch(executable, checks):
     return rows
 
 
+def resident_memory(pid):
+    # ps reports KiB. Keep child processes separate since shared pages can
+    # occur in both RSS totals. No process names or arguments are collected.
+    output = subprocess.check_output(["ps", "-axo", "pid=,ppid=,rss="], text=True)
+    records = [tuple(map(int, line.split())) for line in output.splitlines() if line.strip()]
+    parent = next(rss for process, _, rss in records if process == pid)
+    children = sum(rss for _, owner, rss in records if owner == pid)
+    return parent / 1024, children / 1024
+
+
+def background(executable):
+    start = time.perf_counter()
+    row = {}
+    with subprocess.Popen([executable, "--smoke-test", "--measure-background"],
+                          stdout=subprocess.PIPE, text=True) as proc:
+        for line in proc.stdout:
+            if line.strip() == "BACKGROUND_READY":
+                row["background_ready_ms"] = (time.perf_counter() - start) * 1000
+            elif line.startswith("IDLE "):
+                _, phase, cpu, seconds = line.split()
+                row[phase + "_cpu_pct"] = float(cpu) * 100 / float(seconds)
+                row[phase + "_seconds"] = float(seconds)
+                rss, children = resident_memory(proc.pid)
+                row[phase + "_rss_MiB"] = rss
+                row[phase + "_children_MiB"] = children
+            elif line.startswith("INTERACTIONS "):
+                _, first, reopen, expand = line.split()
+                row["first_settings_ms"] = float(first)
+                row["reopen_settings_ms"] = float(reopen)
+                row["expand_ms"] = float(expand)
+        if proc.wait() or len(row) != 12:
+            raise RuntimeError(f"Incomplete background run of {executable}")
+    return row
+
+
+def compare_background(apps):
+    samples = {label: [] for label in apps}
+    labels = list(apps)
+    # Rotate first position equally. Settings opens and closes once per process.
+    for index in range(len(labels)):
+        for label in labels[index:] + labels[:index]:
+            row = background(apps[label])
+            samples[label].append(row)
+            print("BRIM_IDLE_RUN", index + 1, label, json.dumps(row, sort_keys=True), flush=True)
+    for name in samples[labels[0]][0]:
+        medians = [statistics.median(r[name] for r in samples[label]) for label in labels]
+        print("BRIM_IDLE_RESULT", name, *medians)
+
+
 def compare():
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
     print(platform.platform(), platform.machine(), BASE, PREVIOUS, head, flush=True)
@@ -101,6 +160,7 @@ def compare():
                     raise RuntimeError(f"Different workloads for {label}")
                 results[label].append(row)
                 print("BRIM_RUN", group, label, json.dumps(row, sort_keys=True), flush=True)
+        compare_background(apps)
     print("Medians in ms except peak_RSS_MiB. Original, previous, optimized, original / optimized.")
     for name in results["original"][0]:
         before, prior, after = [statistics.median(r[name] for r in results[label]) for label in apps]

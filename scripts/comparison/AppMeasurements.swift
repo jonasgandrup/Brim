@@ -18,6 +18,58 @@ import AppKit
         print("SAMPLE", name, Double(samples.sorted()[4]) / 1e6, expected!)
     }
 
+    private static func signal(_ text: String) {
+        FileHandle.standardOutput.write(Data((text + "\n").utf8))
+    }
+
+    private static func cpuSeconds() -> Double {
+        var usage = rusage()
+        precondition(getrusage(RUSAGE_SELF, &usage) == 0)
+        func seconds(_ t: timeval) -> Double { Double(t.tv_sec) + Double(t.tv_usec) / 1e6 }
+        return seconds(usage.ru_utime) + seconds(usage.ru_stime)
+    }
+
+    private static func idle(_ phase: String, model: BrimAppModel) async throws {
+        try await Task.sleep(for: .seconds(4))
+        precondition(model.settingsWindow?.isVisible != true && !model.notch.expanded)
+        let start = DispatchTime.now().uptimeNanoseconds
+        let cpu = cpuSeconds()
+        try await Task.sleep(for: .seconds(8))
+        let used = cpuSeconds() - cpu
+        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
+        precondition(!model.notch.expanded && elapsed >= 7.9)
+        signal("IDLE \(phase) \(used) \(elapsed)")
+        // Let the parent sample RSS before changing the window or exiting.
+        try await Task.sleep(for: .milliseconds(500))
+    }
+
+    static func background(_ model: BrimAppModel) async throws {
+        precondition(model.settingsWindow == nil && model.notch.displayFrame != nil)
+        signal("BACKGROUND_READY")
+        try await idle("background", model: model)
+        let first = showSettings(model)
+        try await Task.sleep(for: .seconds(1))
+        model.settingsWindow?.close()
+        try await idle("after_close", model: model)
+        let reopen = showSettings(model)
+        model.settingsWindow?.close()
+        try await Task.sleep(for: .milliseconds(500))
+        let start = DispatchTime.now().uptimeNanoseconds
+        model.notch.setExpanded(true)
+        model.notch.panel?.contentView?.layoutSubtreeIfNeeded()
+        let expand = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+        precondition(model.notch.expanded && model.notch.panel?.isVisible == true)
+        signal("INTERACTIONS \(first) \(reopen) \(expand)")
+    }
+
+    private static func showSettings(_ model: BrimAppModel) -> Double {
+        let start = DispatchTime.now().uptimeNanoseconds
+        model.openSettings()
+        precondition(model.settingsWindow?.isVisible == true)
+        model.settingsWindow?.displayIfNeeded()
+        return Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+    }
+
     static func run(_ model: BrimAppModel) async throws {
         guard let window = model.settingsWindow, window.isVisible, let screen = model.notch.displayFrame else {
             fatalError("Expected settings and island on the test display")
@@ -153,16 +205,13 @@ import AppKit
         }
         let titles = (0..<200).map { "Proposal \($0) - Budget draft - September" }
         await measure("search_200") {
-            #if !ORIGINAL_BRIM && !PREVIOUS_BRIM
+            #if !ORIGINAL_BRIM
             let prepared = titles.map { SwitcherFilter.Text(title: $0, app: "TextEdit") }
             #endif
             var matches = 0
             for query in ["b", "bu", "bud", "budg", "budge", "budget"] {
                 #if ORIGINAL_BRIM
                 matches += titles.filter { SwitcherFilter.matches(query: query, title: $0, app: "TextEdit") }.count
-                #elseif PREVIOUS_BRIM
-                let filter = SwitcherFilter(query: query)
-                matches += titles.filter { filter.matches(title: $0, app: "TextEdit") }.count
                 #else
                 let filter = SwitcherFilter(query: query)
                 matches += prepared.filter(filter.matches).count
