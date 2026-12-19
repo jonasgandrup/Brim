@@ -164,6 +164,12 @@ In another six orders (`BRIM_HOVER_RUN`), each fresh app handles 1,000 synthetic
 
 The app observes service preferences independently of the Settings window. It retains a closed window for fast reuse. A macOS warning or critical memory pressure event releases its content and the window only while closed. The smoke checks exercise the same discard action, reopening on the saved page, and cancellation of that action when the window is open. The native status menu keeps its commands and key equivalents on launch and loads symbols during its pre-display rebuild.
 
+### Reproducing idle CPU readings
+
+The comparison uses the Everything island preset, which leaves Labs switches alone. The debug UI smoke test enables Lid Fold in the persistent smoke suite. Record `defaults read dk.jonasgandrup.Sense.SmokeTest lidEffectEnabled` before comparing builds on a Mac. For a normal launch, check the Labs switch in Brim and run `python3 scripts/profile-brim.py --seconds 60` with Settings closed. Compare CPU as a percentage of one core and keep the helper-inclusive result separate. A short sample can round down to zero.
+
+With Lid Fold enabled and desktop access available, the sensor actor checks for movement every 125 ms at rest. The first changed angle or failed read returns immediately. After eight identical readings the app rechecks permissions and Reduce Motion. A partial fold still needs calibration, capture retries and animation updates. The active loop targets 60 Hz while moving. Lock, display sleep and shutdown cancel the pending read. With Lid Fold off, Brim never opens the hinge sensor.
+
 ## Verify locally
 
 ```sh

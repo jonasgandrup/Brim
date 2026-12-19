@@ -81,8 +81,12 @@ final class LidEffectService {
     private var observers: [NSObjectProtocol] = []
     /// While the Mac is locked or its displays sleep, the hinge isn't read at all; the loop waits here until both end.
     private var suspended: Bool { locked || displaysAsleep }
-    private var locked = false { didSet { if !suspended { wakeReader() } } }
-    private var displaysAsleep = false { didSet { if !suspended { wakeReader() } } }
+    @ObservationIgnored private var idleRead: Task<Double?, Never>?
+    private var locked = false { didSet { suspensionChanged() } }
+    private var displaysAsleep = false { didSet { suspensionChanged() } }
+    private func suspensionChanged() {
+        if suspended { idleRead?.cancel() } else { wakeReader() }
+    }
     private var resume: CheckedContinuation<Void, Never>?
     private func wakeReader() { resume?.resume(); resume = nil }
     private var captureAttempted = false
@@ -109,14 +113,28 @@ final class LidEffectService {
             var lastAngle: Double?
             var movingUntil = Date.distantPast
             var failures = 0
+            var restingAngle: Double?
             while !Task.isCancelled {
                 guard let self, self.generation == currentGeneration else { break }
                 if self.suspended {
                     await withCheckedContinuation { self.resume = $0 }
                     continue
                 }
-                if let angle = await reader.read() {
+                let sample: Double?
+                if let resting = restingAngle {
+                    restingAngle = nil
+                    let read = Task { await reader.waitForMovement(from: resting) }
+                    self.idleRead = read
+                    sample = await read.value
                     guard !Task.isCancelled, self.generation == currentGeneration else { break }
+                    self.idleRead = nil
+                    if read.isCancelled { continue }
+                } else {
+                    sample = await reader.read()
+                }
+                guard !Task.isCancelled, self.generation == currentGeneration else { break }
+                guard !self.suspended else { continue }
+                if let angle = sample {
                     failures = 0
                     if let lastAngle, abs(angle - lastAngle) >= 0.5 { movingUntil = Date().addingTimeInterval(0.8) }
                     lastAngle = angle
@@ -133,7 +151,13 @@ final class LidEffectService {
                 // still keeps the angle in Settings live.
                 let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, access = self.hasScreenAccess()
                 let canFold = access && !reduceMotion
-                try? await Task.sleep(for: .seconds(!canFold ? 1 : Date() < movingUntil ? 1.0 / 60 : 1.0 / 8))
+                let moving = Date() < movingUntil
+                if canFold, !moving, let sample, self.atRest(angle: sample) {
+                    restingAngle = sample
+                } else {
+                    let interval: Duration = !canFold ? .seconds(1) : moving ? .seconds(1.0 / 60) : HingeMotion.restingInterval
+                    try? await Task.sleep(for: interval)
+                }
             }
         }
     }
@@ -141,6 +165,7 @@ final class LidEffectService {
         // An unopened reader needs no asynchronous close on each settings edit.
         guard task != nil || !observers.isEmpty else { return }
         setupProbeTask?.cancel(); setupProbeTask = nil; captureCheck = .unverified
+        idleRead?.cancel(); idleRead = nil
         generation += 1; task?.cancel(); task = nil; locked = false; displaysAsleep = false; wakeReader()
         captureTask?.cancel(); captureTask = nil
         panel?.orderOut(nil); panel = nil; progress = 0; snapshot = nil
@@ -180,9 +205,22 @@ final class LidEffectService {
             }
         }
     }
-    private func update(angle: Double) {
-        self.angle = angle
-        let now = Date()
+    // A held partial fold still needs calibration, capture retries and animation.
+    // After wake, referenceAngle is nil until a fresh reading establishes it.
+    private func atRest(angle: Double) -> Bool {
+        self.angle == angle && referenceAngle == angle && progress == 0 &&
+            snapshot == nil && !captureAttempted
+    }
+
+    func update(angle: Double, now: Date = Date()) {
+        if atRest(angle: angle) {
+            if captureCheck == .unverified { verifyDesktopCapture() }
+            return
+        }
+        if self.angle != angle {
+            self.angle = angle
+            status = String(localized: "Live hinge · \(Int(angle))°")
+        }
         if lastSeenAngle.map({ abs($0 - angle) >= 1 }) ?? true { lastSeenAngle = angle; lastMovedAt = now }
         // Establish the real resting angle before drawing anything. Never start with a frozen overlay.
         referenceAngle = HingeMotion.openReference(angle: angle, previous: referenceAngle)
@@ -190,7 +228,6 @@ final class LidEffectService {
             referenceAngle = HingeMotion.settledReference(angle: angle, reference: reference, stillFor: now.timeIntervalSince(lastMovedAt))
         }
         let next = HingeMotion.progress(angle: angle, reference: referenceAngle ?? angle)
-        status = String(localized: "Live hinge · \(Int(angle))°")
         verifyDesktopCapture()
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             progress = 0; panel?.orderOut(nil); snapshot = nil; captureAttempted = false
@@ -299,6 +336,7 @@ final class LidEffectService {
         })
     }
     private func resetVisuals() {
+        idleRead?.cancel()
         // A check that already has its answer keeps it: locking or waking doesn't need the whole desktop captured
         // again just for Settings. A real fold capture updates it anyway.
         if captureCheck == .checking { captureCheck = .unverified }

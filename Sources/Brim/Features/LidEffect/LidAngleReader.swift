@@ -34,6 +34,13 @@ actor LidAngleReader {
         guard IOHIDDeviceGetReport(device, kIOHIDReportTypeFeature, 1, &bytes, &length) == kIOReturnSuccess else { return nil }
         return HingeMotion.decode(Array(bytes.prefix(length)))
     }
+
+    /// Keep the usual 125 ms detection interval. A steady hinge needs no UI
+    /// work between the once-per-second permission and accessibility checks.
+    func waitForMovement(from angle: Double) async -> Double? {
+        await HingeMotion.waitForMovement(from: angle) { self.read() }
+    }
+
     func close() {
         if let device { IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone)) }
         device = nil
@@ -41,6 +48,18 @@ actor LidAngleReader {
 }
 
 struct HingeMotion {
+    static let restingInterval = Duration.milliseconds(125)
+
+    static func waitForMovement(from angle: Double, interval: Duration = restingInterval,
+                                isolation: isolated (any Actor)? = #isolation, read: () -> Double?) async -> Double? {
+        for _ in 0..<8 {
+            do { try await Task.sleep(for: interval) } catch { return nil }
+            guard !Task.isCancelled, let sample = read() else { return nil }
+            if sample != angle { return sample }
+        }
+        return angle
+    }
+
     static func decode(_ report: [UInt8]) -> Double? {
         guard report.count >= 3, report[0] == 1 else { return nil }
         let degrees = Int(report[1]) | (Int(report[2]) << 8)
