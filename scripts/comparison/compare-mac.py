@@ -134,6 +134,8 @@ def background(executable, mode="idle", *, observe=None):
             elif line.startswith("DISPLAYED "):
                 _, display = line.split()
                 row["displayed_ms"] = float(display)
+            elif line.startswith("TRANSITION_GAP "):
+                row["transition_gap_ms"] = float(line.split()[1])
             elif line.startswith("IDLE "):
                 _, phase, cpu, seconds = line.split()
                 row[phase + "_cpu_pct"] = float(cpu) * 100 / float(seconds)
@@ -150,7 +152,7 @@ def background(executable, mode="idle", *, observe=None):
                 row["later_settings_ms"] = float(cold)
                 row["expand_ms"] = float(expand)
         expected = {"startup-only": 1, "island-first": 3, "settings-first": 3, "player-first": 3,
-                    "hover-first": 3, "lid-only": 9, "island-memory": 11, "idle": 18}[mode]
+                    "hover-first": 3, "lid-only": 9, "island-memory": 12, "idle": 18}[mode]
         status = proc.wait()
         if interruption:
             raise RuntimeError(f"Interrupted {mode} run ({interruption}). Check desktop activity, sensor and permissions.")

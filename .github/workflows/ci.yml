@@ -4,6 +4,15 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      comparison:
+        description: Release performance comparison
+        type: choice
+        default: historical
+        options:
+          - historical
+          - main
+          - skip
 jobs:
   build-and-test:
     runs-on: macos-latest
@@ -30,7 +39,7 @@ jobs:
           dist/Brim.app/Contents/MacOS/Brim --smoke-test
           python3 scripts/check-smoke.py "$BRIM_SMOKE_OUTPUT"
   compare-on-one-mac:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.comparison == 'historical'
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -42,7 +51,7 @@ jobs:
       - name: Alternate original and optimized release apps
         run: python3 scripts/comparison/compare-mac.py
   performance-regression:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.comparison != 'skip'
     runs-on: macos-latest
     timeout-minutes: 25
     steps:
@@ -50,7 +59,11 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Check paired release medians against main
+        if: inputs.comparison == 'main'
+        run: python3 scripts/comparison/regression.py --rounds 2 --base origin/main
       - name: Check paired release medians against the idle optimization baseline
+        if: inputs.comparison != 'main'
         run: python3 scripts/comparison/regression.py --rounds 2
       - uses: actions/upload-artifact@v4
         if: always()

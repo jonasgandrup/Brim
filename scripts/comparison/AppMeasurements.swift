@@ -82,8 +82,19 @@ import AppKit
             try await idle("before_open", model: model, settle: .seconds(4))
             let elapsed = expandIsland(model)
             signal("ISLAND_FIRST \(elapsed)")
-            try await Task.sleep(for: .seconds(1))
-            model.notch.setExpanded(false)
+            // Exercise interrupted transitions and sample main actor scheduling
+            // during animation. This is a responsiveness probe, not a frame count.
+            var worstGap: UInt64 = 0
+            for cycle in 0..<12 {
+                if cycle > 0 { model.notch.setExpanded(true) }
+                for step in 0..<24 {
+                    let start = DispatchTime.now().uptimeNanoseconds
+                    if step == 12 { model.notch.setExpanded(false) }
+                    try await Task.sleep(for: .milliseconds(16), tolerance: .milliseconds(1))
+                    worstGap = max(worstGap, DispatchTime.now().uptimeNanoseconds - start)
+                }
+            }
+            signal("TRANSITION_GAP \(Double(worstGap) / 1e6)")
             try await idle("after_eviction", model: model, settle: .seconds(17))
             guard model.notch.panel?.contentView == nil else { signal("INTERRUPTED eviction"); return }
             return
