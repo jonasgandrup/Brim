@@ -103,7 +103,7 @@ private struct MediaProgress: View {
                     seek(elapsed + (direction == .left ? -5 : 5))
                 }
                 .accessibilityRepresentation {
-                    Slider(value: Binding(get: { elapsed }, set: seek), in: 0...timeline.duration)
+                    Slider(value: Binding(get: { elapsed }, set: { value in seek(value) }), in: 0...timeline.duration)
                         .accessibilityLabel("Playback position")
                         .accessibilityValue("\(MediaTimeline.label(elapsed)) of \(MediaTimeline.label(timeline.duration))")
                 }
