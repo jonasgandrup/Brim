@@ -317,6 +317,23 @@ final class MediaService {
         guard changeWaiting, !refreshing, !commandPending else { return }
         refresh()
     }
+    /// Automatic playback and the player list come from independent APIs. A saved
+    /// pin, however, may need discovery to resolve its process before a targeted read.
+    private func readSession(_ session: Int, _ selection: Int) async -> SystemMediaSnapshot? {
+        guard stillWanted(session, selection) else { return nil }
+        let needsDiscovery = ProcessInfo.processInfo.systemUptime - discoveryTime >= 5
+        if pinnedPlayer != nil {
+            if needsDiscovery { await refreshPlayers() }
+            guard stillWanted(session, selection), let player = pinnedPlayer, player.processID > 0 else { return nil }
+            return await playerReader(player)
+        }
+        guard needsDiscovery else { return await snapshotReader() }
+        let read = snapshotReader
+        async let snapshot = read()
+        await refreshPlayers()
+        return await snapshot
+    }
+
     func refresh() {
         guard !refreshing, !commandPending else { return }
         // This read sees everything that changed until now.
@@ -326,14 +343,9 @@ final class MediaService {
         let selection = selectionRevision
         updateTask = Task { [weak self] in
             guard let self else { return }
-            if ProcessInfo.processInfo.systemUptime - self.discoveryTime >= 5 { await self.refreshPlayers() }
+            var system = await self.readSession(currentGeneration, selection)
             guard self.stillWanted(currentGeneration, selection) else { return }
             let chosen = self.pinnedPlayer
-            var system: SystemMediaSnapshot?
-            if let chosen {
-                if chosen.processID > 0 { system = await self.playerReader(chosen) }
-            } else { system = await self.snapshotReader() }
-            guard self.stillWanted(currentGeneration, selection) else { return }
             if chosen == nil, let main = system, main.changing != true {
                 // The picker can still show the last session through a brief gap.
                 // Only independently discovered players should trigger additional probes.

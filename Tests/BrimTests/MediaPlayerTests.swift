@@ -22,6 +22,32 @@ private func session(_ player: MediaPlayer, title: String = "Track", rate: Doubl
     }
 }
 
+@Test @MainActor func automaticPlaybackStartsReadingWhileDiscoveryIsPending() async {
+    let media = MediaService()
+    defer { media.stop() }
+    let started = AsyncStream<Void>.makeStream()
+    // Discovery waits for the independent read. A sequential implementation
+    // would deadlock without the deadline.
+    let deadline = Task {
+        do { try await Task.sleep(for: .seconds(2)) } catch { return }
+        Issue.record("Playback waited for player discovery")
+        started.continuation.finish()
+    }
+    defer { deadline.cancel() }
+    media.playersReader = {
+        for await _ in started.stream {}
+        return [playerA]
+    }
+    media.snapshotReader = {
+        started.continuation.finish()
+        return session(playerA)
+    }
+    media.selectPlayer(nil)
+    await settled(media)
+    #expect(media.source == playerA.source)
+    #expect(media.players == [playerA])
+}
+
 @Test @MainActor func pinnedPlayerIgnoresAnotherAppsGlobalSessionAndUnpins() async {
     let media = MediaService()
     media.playersReader = { [playerA, playerB] }
