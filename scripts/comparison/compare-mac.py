@@ -32,6 +32,7 @@ def prepare(root, ref, *, isolated=False):
         precondition(AppEnvironment.isSmokeTest)
         model.preferences.showOnExternal = true
         model.preferences.level = .everything
+        AppMeasurements.prepareOpening(model)
         statusBar = StatusBarController(model: model)""")
     if isolated:
         replace(source / "App/AppEnvironment.swift", 'static let smokeSuite = "dk.jonasgandrup.Sense.SmokeTest"',
@@ -44,7 +45,7 @@ def prepare(root, ref, *, isolated=False):
     replace(entry, anchor, """
         if CommandLine.arguments.contains("--measure-background") {
             Task { @MainActor in
-                try! await AppMeasurements.background(model)
+                try? await AppMeasurements.background(model)
                 NSApp.terminate(nil)
             }
             return
@@ -117,6 +118,7 @@ def background(executable, mode="idle", *, observe=None):
     row = {}
     extra = {}
     start = time.perf_counter()
+    interruption = None
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as proc:
         for line in proc.stdout:
             if line.strip() == "BACKGROUND_READY":
@@ -127,6 +129,11 @@ def background(executable, mode="idle", *, observe=None):
                 row["mouse_releases_1000"] = float(releases)
             elif line.startswith("ISLAND_FIRST "):
                 row["island_first_ms"] = float(line.split()[1])
+            elif line.startswith("INTERRUPTED "):
+                interruption = line.split()[1]
+            elif line.startswith("DISPLAYED "):
+                _, display = line.split()
+                row["displayed_ms"] = float(display)
             elif line.startswith("IDLE "):
                 _, phase, cpu, seconds = line.split()
                 row[phase + "_cpu_pct"] = float(cpu) * 100 / float(seconds)
@@ -142,8 +149,12 @@ def background(executable, mode="idle", *, observe=None):
                 row["reopen_settings_ms"] = float(reopen)
                 row["later_settings_ms"] = float(cold)
                 row["expand_ms"] = float(expand)
-        expected = {"startup-only": 1, "island-first": 2, "hover-first": 3, "lid-only": 9, "idle": 17}[mode]
-        if proc.wait() or "background_ready_ms" not in row or len(row) != expected:
+        expected = {"startup-only": 1, "island-first": 3, "settings-first": 3, "player-first": 3,
+                    "hover-first": 3, "lid-only": 9, "island-memory": 11, "idle": 18}[mode]
+        status = proc.wait()
+        if interruption:
+            raise RuntimeError(f"Interrupted {mode} run ({interruption}). Check desktop activity, sensor and permissions.")
+        if status or "background_ready_ms" not in row or len(row) != expected:
             raise RuntimeError(f"Incomplete background run of {executable}")
     return {**row, **extra}
 

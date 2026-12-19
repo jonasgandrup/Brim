@@ -29,15 +29,38 @@ import AppKit
         return seconds(usage.ru_utime) + seconds(usage.ru_stime)
     }
 
+    /// Keep incoming player events from changing the pane halfway through
+    /// a paired UI comparison. Idle and sensor runs still use the real feed.
+    static func prepareOpening(_ model: BrimAppModel) {
+        let args = CommandLine.arguments
+        guard ["--island-first", "--settings-first", "--hover-first", "--player-first", "--island-memory"].contains(where: args.contains) else { return }
+        let player = args.contains("--player-first")
+        model.media.playersReader = { [] }
+        model.media.snapshotReader = {
+            if player {
+                return SystemMediaSnapshot(available: true, title: "Test", artist: "Brim",
+                    source: "dk.jonasgandrup.Brim.Fixture", sourceName: "Benchmark",
+                    rate: 0, duration: 180, position: 60)
+            }
+            return SystemMediaSnapshot(available: true)
+        }
+    }
+
     private static func idle(_ phase: String, model: BrimAppModel, settle: Duration) async throws {
         try await Task.sleep(for: settle)
-        precondition(model.settingsWindow?.isVisible != true && !model.notch.expanded)
+        guard model.settingsWindow?.isVisible != true && !model.notch.expanded else {
+            signal("INTERRUPTED idle")
+            throw CancellationError()
+        }
         let start = DispatchTime.now().uptimeNanoseconds
         let cpu = cpuSeconds()
         try await Task.sleep(for: .seconds(8))
         let used = cpuSeconds() - cpu
         let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
-        precondition(!model.notch.expanded && elapsed >= 7.9)
+        guard !model.notch.expanded, (7.9...10).contains(elapsed) else {
+            signal("INTERRUPTED idle")
+            throw CancellationError()
+        }
         signal("IDLE \(phase) \(used) \(elapsed)")
         // Let the parent sample RSS before changing the window or exiting.
         try await Task.sleep(for: .milliseconds(500))
@@ -54,20 +77,41 @@ import AppKit
             try await hoverFirst(model.notch)
             return
         }
-        if CommandLine.arguments.contains("--island-first") {
-            try await Task.sleep(for: .milliseconds(500))
-            precondition(model.settingsWindow == nil && !model.notch.expanded)
+        let args = CommandLine.arguments
+        if args.contains("--island-memory") {
+            try await idle("before_open", model: model, settle: .seconds(4))
             let elapsed = expandIsland(model)
-            model.notch.panel?.displayIfNeeded()
+            signal("ISLAND_FIRST \(elapsed)")
+            try await Task.sleep(for: .seconds(1))
+            model.notch.setExpanded(false)
+            try await idle("after_eviction", model: model, settle: .seconds(17))
+            guard model.notch.panel?.contentView == nil else { signal("INTERRUPTED eviction"); return }
+            return
+        }
+        if args.contains("--island-first") || args.contains("--settings-first") || args.contains("--player-first") {
+            try await Task.sleep(for: .milliseconds(500))
+            if args.contains("--settings-first") {
+                _ = await showSettings(model)
+                try await Task.sleep(for: .seconds(1))
+                model.settingsWindow?.close()
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            guard (model.media.source != nil) == args.contains("--player-first") else {
+                signal("INTERRUPTED media")
+                return
+            }
+            let elapsed = expandIsland(model)
             signal("ISLAND_FIRST \(elapsed)")
             return
         }
         try await idle("background", model: model, settle: .seconds(4))
         try await idle("settled", model: model, settle: .zero)
         if CommandLine.arguments.contains("--lid-only") {
-            precondition(model.lid.angle != nil && model.permissions.screenRecording &&
-                         !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-                         "Lid Fold must be running at the normal sampling rate")
+            guard model.lid.angle != nil, model.permissions.screenRecording,
+                  !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+                signal("INTERRUPTED sensor")
+                return
+            }
             return
         }
         let first = await showSettings(model)
@@ -108,7 +152,10 @@ import AppKit
         }
         island.panel?.contentView?.layoutSubtreeIfNeeded()
         let hoverMS = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
-        precondition(island.expanded && island.panel?.isVisible == true)
+        guard island.expanded && island.panel?.isVisible == true else {
+            signal("INTERRUPTED hover")
+            return
+        }
         signal("HOVER_FIRST \(hoverMS) \(releaseMS)")
     }
 
@@ -118,6 +165,10 @@ import AppKit
         model.notch.panel?.contentView?.layoutSubtreeIfNeeded()
         let expand = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
         precondition(model.notch.expanded && model.notch.panel?.isVisible == true)
+        model.notch.panel?.displayIfNeeded()
+        CATransaction.flush()
+        let display = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+        signal("DISPLAYED \(display)")
         return expand
     }
 

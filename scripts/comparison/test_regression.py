@@ -18,6 +18,16 @@ class ComparisonTests(unittest.TestCase):
         _, flags = self.results(("startup-only", "background_ready_ms"), [400], [430])
         self.assertEqual(flags, [])
 
+    def test_display_regression_even_when_layout_is_unchanged(self):
+        metric = ("player-first", "displayed_ms")
+        _, flags = self.results(metric, [60, 62], [75, 76])
+        self.assertEqual(flags, ["/".join(metric)])
+
+    def test_memory_after_island_eviction(self):
+        metric = ("island-memory", "after_eviction_with_helpers_MiB")
+        _, flags = self.results(metric, [24, 25], [29, 30])
+        self.assertEqual(flags, ["/".join(metric)])
+
     def test_memory_growth_with_outlier(self):
         metric = ("idle", "settled_with_helpers_MiB")
         summary, flags = self.results(metric, [16, 16, 100], [21, 21, 21])

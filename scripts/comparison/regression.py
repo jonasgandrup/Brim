@@ -16,7 +16,11 @@ REPO = HERE.parents[1]
 LIMITS = {
     ("startup-only", "background_ready_ms"): (0.15, 25),
     ("island-first", "island_first_ms"): (0.20, 10),
+    ("island-first", "displayed_ms"): (0.20, 10),
+    ("settings-first", "displayed_ms"): (0.20, 10),
+    ("player-first", "displayed_ms"): (0.20, 10),
     ("hover-first", "hover_first_ms"): (0.15, 25),
+    ("island-memory", "after_eviction_with_helpers_MiB"): (0.10, 3),
     ("suite", "suite_cpu"): (0.15, 50),
     ("idle", "settled_cpu_pct"): (0.25, 0.1),
     ("idle", "settled_with_helpers_MiB"): (0.10, 3),
@@ -49,10 +53,11 @@ def measure(apps, rounds, lid, output):
 
     def observe(pid, phase, row):
         _, processes = profile["sample"](pid)
-        footprints = [profile["footprint"](child) for child in processes]
-        if None in footprints:
+        footprints = {child: profile["footprint"](child) for child in processes}
+        if None in footprints.values():
             raise RuntimeError("A process disappeared during memory sampling. Repeat on a quiet desktop.")
-        row[phase + "_with_helpers_MiB"] = sum(footprints)
+        row[phase + "_app_MiB"] = footprints[pid]
+        row[phase + "_with_helpers_MiB"] = sum(footprints.values())
         row[phase + "_helpers"] = len(processes) - 1
 
     checks = {}
@@ -60,14 +65,14 @@ def measure(apps, rounds, lid, output):
         subprocess.run(["codesign", "--verify", "--strict", executable.parents[2]], check=True)
         compare["launch"](executable, checks)
     records = {}
-    modes = ["suite", "startup-only", "island-first", "hover-first", "idle"]
+    modes = ["suite", "startup-only", "island-first", "settings-first", "player-first", "hover-first", "idle", "island-memory"]
     if lid:
         modes.append("lid-only")
     for mode in modes:
         records[mode] = {label: [] for label in apps}
         # Short interactive paths need more repetitions than the long
         # idle windows. Always balance the order within each mode.
-        repeats = rounds if mode in ("idle", "lid-only") else max(6, rounds)
+        repeats = rounds if mode in ("idle", "lid-only", "island-memory") else max(6, rounds)
         for index in range(repeats):
             for label in (list(apps) if index % 2 == 0 else reversed(list(apps))):
                 if mode == "suite":
