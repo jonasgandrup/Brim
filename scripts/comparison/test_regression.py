@@ -1,5 +1,5 @@
 import unittest
-from regression import LIMITS, evaluate, repetitions
+from regression import LIMITS, MODES, evaluate, repetitions
 
 
 class ComparisonTests(unittest.TestCase):
@@ -10,8 +10,11 @@ class ComparisonTests(unittest.TestCase):
         return evaluate({mode: {label: [{**row, key: x} for x in values]
                                  for label, values in [("before", before), ("after", after)]}})
 
+    def test_all_standard_modes_have_limits(self):
+        self.assertEqual(set(MODES), {mode for mode, _ in LIMITS} - {"lid-only"})
+
     def test_opening_samples_are_balanced_without_extending_idle_measurements(self):
-        for mode in ("island-first", "settings-first", "player-first", "hover-first"):
+        for mode in ("startup-only", "island-first", "settings-first", "player-first", "hover-first"):
             self.assertEqual(repetitions(mode, 2), 20)
             self.assertEqual(repetitions(mode, 24), 24)
         self.assertEqual(repetitions("idle", 2), 2)

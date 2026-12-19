@@ -13,8 +13,17 @@ on:
           - historical
           - main
           - skip
+          - startup-only
+          - suite
+          - island-first
+          - settings-first
+          - player-first
+          - hover-first
+          - idle
+          - island-memory
 jobs:
   build-and-test:
+    if: github.event_name != 'workflow_dispatch' || contains(fromJSON('["historical", "main", "skip"]'), inputs.comparison)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -62,8 +71,13 @@ jobs:
       - name: Check paired release medians against main
         if: inputs.comparison == 'main'
         run: python3 scripts/comparison/regression.py --rounds 2 --base origin/main
+      - name: Rerun one comparison against main
+        if: inputs.comparison != 'main' && inputs.comparison != 'historical'
+        env:
+          MODE: ${{ inputs.comparison }}
+        run: python3 scripts/comparison/regression.py --rounds 2 --base origin/main --mode "$MODE"
       - name: Check paired release medians against the idle optimization baseline
-        if: inputs.comparison != 'main'
+        if: inputs.comparison == 'historical'
         run: python3 scripts/comparison/regression.py --rounds 2
       - uses: actions/upload-artifact@v4
         if: always()

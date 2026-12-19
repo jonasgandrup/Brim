@@ -59,17 +59,20 @@ def evaluate(records):
     return summary, failures
 
 
+MODES = ("suite", "startup-only", "island-first", "settings-first", "player-first", "hover-first", "idle", "island-memory")
+
+
 def repetitions(mode, rounds):
     if mode in ("idle", "lid-only", "island-memory"):
         return rounds
     # Fresh process and window server costs vary considerably on hosted Macs.
     # Sample each opening path in both orders ten times before comparing medians.
-    if mode in ("island-first", "settings-first", "player-first", "hover-first"):
+    if mode in ("startup-only", "island-first", "settings-first", "player-first", "hover-first"):
         return max(20, rounds)
     return max(6, rounds)
 
 
-def measure(apps, rounds, lid, output):
+def measure(apps, rounds, modes, output):
     compare = runpy.run_path(str(HERE / "compare-mac.py"))
     profile = runpy.run_path(str(HERE.parent / "profile-brim.py"))
 
@@ -87,9 +90,6 @@ def measure(apps, rounds, lid, output):
         subprocess.run(["codesign", "--verify", "--strict", executable.parents[2]], check=True)
         compare["launch"](executable, checks)
     records = {}
-    modes = ["suite", "startup-only", "island-first", "settings-first", "player-first", "hover-first", "idle", "island-memory"]
-    if lid:
-        modes.append("lid-only")
     for mode in modes:
         records[mode] = {label: [] for label in apps}
         for index in range(repetitions(mode, rounds)):
@@ -110,7 +110,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default="6614fd540579be5788b322b034bc3264c546cc35")
     parser.add_argument("--rounds", type=int, default=4)
-    parser.add_argument("--lid", action="store_true", help="also measure Lid Fold on a compatible laptop")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--mode", choices=MODES, help="rerun only this comparison against the selected base")
+    scope.add_argument("--lid", action="store_true", help="also measure Lid Fold on a compatible laptop")
     parser.add_argument("--output", type=Path, default=REPO / "dist/performance.json")
     args = parser.parse_args()
     if platform.system() != "Darwin" or args.rounds < 2 or args.rounds % 2:
@@ -123,7 +125,10 @@ def main():
             sha = subprocess.check_output(["git", "rev-parse", "--verify", ref + "^{commit}"],
                                           cwd=REPO, text=True).strip()
             apps[label] = compare["build"](Path(temp) / label, sha, isolated=True)
-        summary, failures = measure(apps, args.rounds, args.lid, args.output)
+        modes = (args.mode,) if args.mode else MODES
+        if args.lid:
+            modes += ("lid-only",)
+        summary, failures = measure(apps, args.rounds, modes, args.output)
         print(json.dumps(summary, indent=2))
         if failures:
             raise SystemExit("Check regressions in " + ", ".join(failures))
