@@ -95,6 +95,46 @@ import CoreGraphics
                 return files.count
             }
         }
+        let existing = ShelfFile.adding(urls, to: [])
+        let extra = root.appendingPathComponent("file-1000.txt", isDirectory: false)
+        await measure("Shelf add one file to 1000 existing files") {
+            let files = ShelfFile.adding([extra], to: existing)
+            precondition(files.count == 1001 && files.last?.url == extra.standardizedFileURL)
+            return files.count
+        }
+        await measure("Shelf re-drop, 1000 existing files") {
+            let files = ShelfFile.adding(urls, to: existing)
+            precondition(files == existing)
+            return files.count
+        }
+        var bookmarks = ShelfBookmarks()
+        let reference = Data(repeating: 1, count: 512)
+        for file in existing { bookmarks.restore(reference, for: file.url, isStale: false) }
+        await measure("Shelf snapshot, 1000 cached bookmarks") {
+            let data = bookmarks.snapshot(for: existing) { _ in preconditionFailure() }
+            precondition(data.count == existing.count)
+            return data.count
+        }
+        let package = root.appendingPathComponent("film.download", isDirectory: true)
+        try FileManager.default.createDirectory(at: package, withIntermediateDirectories: false)
+        let plist = ["DownloadEntryProgressBytesSoFar": 120, "DownloadEntryProgressTotalToLoad": 240]
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
+        try data.write(to: package.appendingPathComponent("Info.plist"))
+        try Data([1]).write(to: package.appendingPathComponent("film"))
+        let safari = DownloadScanner(directory: root)
+        let packageFD = await safari.openDirectory()
+        precondition(packageFD >= 0)
+        defer { close(packageFD) }
+        _ = await safari.read(listDirectory: true)
+        for age in [0, 3600] {
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-Double(age))], ofItemAtPath: package.path)
+            await measure("Safari progress, package age \(age)s") {
+                let result = await safari.read(listDirectory: false)!
+                precondition(result.running.count == 1 && result.running.first?.fraction == 0.5)
+                return Int(result.running.first!.bytes!)
+            }
+        }
+        try FileManager.default.removeItem(at: package)
         let scanner = DownloadScanner(directory: root)
         let fd = await scanner.openDirectory()
         precondition(fd >= 0)
@@ -124,16 +164,18 @@ import CoreGraphics
             precondition(order.count == count && jobs.first == 90)
             return jobs.reduce(0) { $0 + order[$1] }
         }
-        let titles = (0..<count).map { "Proposal \($0) - Budget draft - September" }
-        await measure("Filter 200 window titles across six keystrokes") {
-            let prepared = titles.map { SwitcherFilter.Text(title: $0, app: "TextEdit") }
-            var matches = 0
-            for query in ["b", "bu", "bud", "budg", "budge", "budget"] {
-                let filter = SwitcherFilter(query: query)
-                matches += prepared.filter(filter.matches).count
+        for separator in ["-", "—"] {
+            let titles = (0..<count).map { "Proposal \($0) \(separator) Budget draft \(separator) September" }
+            await measure("Filter 200 window titles across six keystrokes (\(separator))") {
+                let prepared = titles.map { SwitcherFilter.Text(title: $0, app: "TextEdit") }
+                var matches = 0
+                for query in ["b", "bu", "bud", "budg", "budge", "budget"] {
+                    let filter = SwitcherFilter(query: query)
+                    matches += prepared.filter(filter.matches).count
+                }
+                precondition(matches == 6 * count)
+                return matches
             }
-            precondition(matches == 6 * count)
-            return matches
         }
         // Deterministic service times model uneven capture latency. No screen access.
         await measure("Schedule 16 simulated captures with four workers") {

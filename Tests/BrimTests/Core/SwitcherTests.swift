@@ -105,3 +105,29 @@ import Testing
         }
     }
 }
+
+@Test func titleSeparatorsPreserveFoundationSearchBoundaries() {
+    for separator in "·‐‑‒–—―‘’“”•…" {
+        let title = "Draft\(separator)Budget"
+        let text = SwitcherFilter.Text(title: title, app: "TextEdit")
+        for query in ["budget", "DRAFT bu", "tB", "t-b", "t.b", "t'b", "t\"b", "...", String(separator), "\u{1}"] {
+            let expected = query.split(separator: " ").allSatisfy {
+                (title + " TextEdit").range(of: String($0), options: [.caseInsensitive, .diacriticInsensitive]) != nil
+            }
+            #expect(SwitcherFilter(query: query).matches(text) == expected)
+        }
+    }
+}
+
+@Test func previewAmbiguityCanOnlyBeFinalInThePreferredGroup() {
+    let frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+    func candidate(_ id: UInt32, _ x: CGFloat, _ title: String = "A") -> ThumbnailMatch.Candidate {
+        .init(windowID: id, pid: 7, title: title, frame: frame.offsetBy(dx: x, dy: 0))
+    }
+    func pick(_ first: ThumbnailMatch.Candidate, _ second: ThumbnailMatch.Candidate) -> UInt32? {
+        ThumbnailMatch.pick(windowID: nil, pid: 7, title: "A", frame: frame, from: [first, second, candidate(3, 0)])
+    }
+    #expect(pick(candidate(1, 0.3), candidate(2, 0.8)) == nil)
+    #expect(pick(candidate(1, 0, "B"), candidate(2, 0, "C")) == 3)
+    #expect(pick(candidate(1, 1), candidate(2, 1)) == 3)
+}

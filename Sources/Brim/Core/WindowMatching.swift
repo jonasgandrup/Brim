@@ -31,6 +31,8 @@ enum ThumbnailMatch {
                 nearest = delta
                 best = candidate.windowID
             } else { second = min(second, delta) }
+            // Even a later exact match cannot separate two titled windows under a point away.
+            if hasTitle && second < 1 { return nil }
         }
         return second - nearest < 1 ? nil : best
     }
@@ -45,7 +47,23 @@ struct SwitcherFilter {
 
         init(title: String, app: String) {
             original = title + " " + app
-            lowercaseASCII = plainASCII(original) ? original.lowercased() : nil
+            lowercaseASCII = Self.prepare(original)
+        }
+
+        // A printable ASCII query cannot contain these separators. Map them to
+        // a single control byte so matches cannot cross a separator.
+        private static func prepare(_ text: String) -> String? {
+            if plainASCII(text) { return text.lowercased() }
+            var bytes = [UInt8]()
+            bytes.reserveCapacity(text.utf8.count)
+            for scalar in text.unicodeScalars {
+                switch scalar.value {
+                case 32...126: bytes.append(UInt8(scalar.value))
+                case 0xB7, 0x2010...0x2015, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2026: bytes.append(1)
+                default: return nil
+                }
+            }
+            return String(decoding: bytes, as: UTF8.self).lowercased()
         }
     }
 
@@ -62,8 +80,6 @@ struct SwitcherFilter {
     }
 
     func matches(_ text: Text) -> Bool {
-        // Printable ASCII excludes NUL, accents and multi-byte case mappings.
-        // Keep Foundation's full Unicode matching everywhere else.
         if let asciiWords, let letters = text.lowercaseASCII {
             return letters.withCString { bytes in
                 asciiWords.allSatisfy { word in

@@ -51,3 +51,16 @@ import Testing
     choice.consider("Starting", start: now, end: now + 60, allDay: false)
     #expect(choice.shown == "Starting" && choice.upcoming == "First")
 }
+
+@Test func shelfSingleAndBatchDropsAgreeOnExistingAndAliasedPaths() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let urls = (0..<20).map { root.appendingPathComponent("file-\($0)", isDirectory: false) }
+    for url in urls { try Data().write(to: url) }
+    let initial = ShelfFile.adding(Array(urls.prefix(18)), to: [])
+    let drop = [urls[3], root.appendingPathComponent("./file-7"), urls[19], urls[19], urls[18]]
+    let oneAtATime = drop.reduce(initial) { ShelfFile.adding([$1], to: $0) }
+    #expect(oneAtATime.map(\.url) == (Array(urls.prefix(18)) + [urls[19], urls[18]]).map(\.standardizedFileURL))
+    #expect(ShelfFile.adding(drop, to: initial) == oneAtATime)
+}

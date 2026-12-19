@@ -55,7 +55,10 @@ import Testing
     #expect(TransferScan.quarantineAgent("junk") == nil)
     let known = TransferActivity(kind: .download, name: "a", fraction: 0.5)
     let unknown = TransferActivity(kind: .download, name: "b", fraction: nil)
+    #expect(TransferScan.combinedFraction([]) == nil)
     #expect(TransferScan.combinedFraction([known]) == 0.5)
+    let complete = TransferActivity(kind: .download, name: "c", fraction: 1)
+    #expect(TransferScan.combinedFraction([known, complete]) == 0.75)
     #expect(TransferScan.combinedFraction([known, unknown]) == nil)
 }
 
@@ -173,6 +176,14 @@ import Testing
         let result = await scanner.read(listDirectory: bytes == 1)
         #expect(result?.running.first?.fraction == Double(bytes) / 4)
     }
+    let old = Date().addingTimeInterval(-3600)
+    try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: package.appendingPathComponent("Info.plist").path)
+    try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: package.path)
+    let stopped = try #require(await scanner.read(listDirectory: false))
+    #expect(stopped.running.isEmpty && stopped.finished.isEmpty)
+    try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: package.path)
+    let restarted = try #require(await scanner.read(listDirectory: true))
+    #expect(restarted.running.first?.fraction == 0.5)
 }
 
 @Test func partialNamesPreserveUnicodeAndMatchExtensionsCaseInsensitively() {
@@ -202,4 +213,26 @@ import Testing
     #expect(next.running.isEmpty)
     #expect(Set(next.finished.map(\.name)) == Set(names))
     #expect(next.removed == Set(names.map { $0 + ".part" }))
+}
+
+@Test func directoryRefreshDistinguishesAdditionsFromSameSizeReplacements() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let scanner = DownloadScanner(directory: root)
+    let fd = await scanner.openDirectory()
+    try #require(fd >= 0)
+    defer { close(fd) }
+    let first = root.appendingPathComponent("a #%.part")
+    try Data([1]).write(to: first)
+    let initial = try #require(await scanner.read(listDirectory: true))
+    #expect(initial.running.map(\.name) == ["a #%"])
+    try Data([1]).write(to: root.appendingPathComponent("b.part"))
+    let added = try #require(await scanner.read(listDirectory: true))
+    #expect(added.removed.isEmpty && added.running.count == 2)
+    try FileManager.default.moveItem(at: first, to: root.appendingPathComponent("c.part"))
+    let replaced = try #require(await scanner.read(listDirectory: true))
+    #expect(replaced.removed == ["a #%.part"])
+    #expect(replaced.running.map(\.name) == ["b", "c"])
+    #expect(replaced.finished.isEmpty)
 }

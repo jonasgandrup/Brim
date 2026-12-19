@@ -5,12 +5,16 @@ struct ShelfFile: Identifiable, Equatable {
     var id: URL { url }
     var name: String { url.lastPathComponent }
 
-    /// Tiny drops can scan the handful of entries directly. Index larger batches
-    /// once so checking for duplicates stays linear across the drop.
+    /// A single addition needs at most one scan, even on a large shelf.
+    /// Index larger batches once so duplicate checks stay linear.
     static func adding(_ urls: [URL], to files: [Self]) -> [Self] {
         var next = files
-        var seen = files.count + urls.count > 8 ? Set(files.lazy.map(\.url)) : nil
+        var seen = urls.count > 1 && files.count + urls.count > 8 ? Set(files.lazy.map(\.url)) : nil
+        if files.isEmpty { seen?.reserveCapacity(urls.count) }
         for url in urls where url.isFileURL {
+            // Finder can send the exact URL already on the shelf. Standardization
+            // can touch the volume, so only resolve paths we haven't seen.
+            if !files.isEmpty, seen?.contains(url) == true { continue }
             let normalized = url.standardizedFileURL
             let isNew = seen?.insert(normalized).inserted ?? !next.contains { $0.url == normalized }
             guard isNew, FileManager.default.fileExists(atPath: normalized.path) else { continue }
@@ -33,6 +37,7 @@ struct ShelfBookmarks {
 
     mutating func snapshot(for files: [ShelfFile], create: (URL) -> Data?) -> [Data] {
         var kept: [URL: Data] = [:]
+        kept.reserveCapacity(files.count)
         var saved: [Data] = []
         saved.reserveCapacity(files.count)
         for file in files {
@@ -48,7 +53,7 @@ struct ShelfBookmarks {
             }
         }
         entries = kept
-        stale.formIntersection(kept.keys)
+        if !stale.isEmpty { stale.formIntersection(kept.keys) }
         return saved
     }
 }

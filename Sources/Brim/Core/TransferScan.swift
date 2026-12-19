@@ -42,12 +42,27 @@ enum TransferScan {
     static func isStalled(lastWrite: Date?, now: Date = Date()) -> Bool {
         lastWrite.map { now.timeIntervalSince($0) > stalledAfter } ?? false
     }
+    static func modified(_ info: stat) -> Date {
+        #if os(macOS)
+        let time = info.st_mtimespec
+        #else
+        let time = info.st_mtim
+        #endif
+        return Date(timeIntervalSince1970: Double(time.tv_sec) + Double(time.tv_nsec) / 1e9)
+    }
     /// A file's modification date, or for Safari's package the newest of what's inside it.
-    static func lastWrite(of url: URL) -> Date? {
-        func modified(_ url: URL) -> Date? { try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
-        guard (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return modified(url) }
-        let inside = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        return ([url] + inside).compactMap(modified).max()
+    static func lastWrite(of url: URL, metadata: stat? = nil) -> Date? {
+        let path = url.path
+        var info = metadata ?? stat()
+        if metadata == nil && lstat(path, &info) != 0 { return nil }
+        var latest = modified(info)
+        if info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR),
+           let names = try? FileManager.default.contentsOfDirectory(atPath: path) {
+            for name in names where lstat(path + "/" + name, &info) == 0 {
+                latest = max(latest, modified(info))
+            }
+        }
+        return latest
     }
     /// Safari's `.download` package records its own byte counts.
     static func safariProgress(_ plist: [String: Any]) -> (fraction: Double?, bytes: Int64?) {
@@ -74,7 +89,12 @@ enum TransferScan {
         #endif
     }
     static func combinedFraction(_ activities: [TransferActivity]) -> Double? {
-        let values = activities.compactMap(\.fraction)
-        return values.isEmpty || values.count < activities.count ? nil : values.reduce(0, +) / Double(values.count)
+        guard !activities.isEmpty else { return nil }
+        var sum = 0.0
+        for activity in activities {
+            guard let fraction = activity.fraction else { return nil }
+            sum += fraction
+        }
+        return sum / Double(activities.count)
     }
 }

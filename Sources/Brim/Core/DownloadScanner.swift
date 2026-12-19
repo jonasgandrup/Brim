@@ -55,15 +55,17 @@ actor DownloadScanner {
         active.removeAll(keepingCapacity: true)
         var seen = Set<String>()
         var finished: [TransferActivity] = []
+        // readdir returns individual names. Only published activities need URLs.
+        let path = directory.path
+        let prefix = path.hasSuffix("/") ? path : path + "/"
         for pair in partials {
             guard !Task.isCancelled else { return nil }
             seen.insert(pair.final)
-            let file = Partial(final: pair.final, path: directory.appendingPathComponent(pair.partial, isDirectory: false).path)
+            let file = Partial(final: pair.final, path: prefix + pair.partial)
             update(file, in: directory)
             if downloads[file.final] != nil { active.append(file) }
         }
-        var excluded = seen
-        excluded.formUnion(partials.map(\.partial))
+        var excluded = Set<String>()
         for (final, var activity) in downloads where !seen.contains(final) {
             downloads[final] = nil
             displayOrder = nil
@@ -82,8 +84,13 @@ actor DownloadScanner {
                                                  url: directory.appendingPathComponent(final)))
             }
         }
+        var removed: Set<String> = []
         if let known {
-            for name in current.subtracting(known).sorted() where !name.hasPrefix(".") && !excluded.contains(name) {
+            let added = current.subtracting(known)
+            // Only scan for removals if some old entries are missing.
+            if current.count - added.count < known.count { removed = known.subtracting(current) }
+            if !added.isEmpty { excluded.formUnion(partials.lazy.map(\.partial)) }
+            for name in added.sorted() where !name.hasPrefix(".") && !seen.contains(name) && !excluded.contains(name) {
                 guard !Task.isCancelled else { return nil }
                 let url = directory.appendingPathComponent(name)
                 if TransferScan.quarantineAgent(of: url) == "sharingd" {
@@ -91,7 +98,6 @@ actor DownloadScanner {
                 }
             }
         }
-        let removed = known?.subtracting(current) ?? []
         known = current
         return snapshot(finished: finished, removed: removed)
     }
@@ -135,13 +141,12 @@ actor DownloadScanner {
         guard lstat(file.path, &info) == 0 else { return false }
         lazy var url = URL(fileURLWithPath: file.path, isDirectory: false)
         let regular = info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG)
-        #if os(macOS)
-        let time = info.st_mtimespec
-        #else
-        let time = info.st_mtim
-        #endif
-        let modified = regular ? Date(timeIntervalSince1970: Double(time.tv_sec) + Double(time.tv_nsec) / 1e9) : TransferScan.lastWrite(of: url)
-        if TransferScan.isStalled(lastWrite: modified) {
+        // A recent directory write alone proves the package is active. An old
+        // directory can still contain a growing payload, so check inside then.
+        let now = Date()
+        let modified = TransferScan.modified(info)
+        if TransferScan.isStalled(lastWrite: modified, now: now),
+           regular || TransferScan.isStalled(lastWrite: TransferScan.lastWrite(of: url, metadata: info), now: now) {
             if downloads.removeValue(forKey: final) != nil { displayOrder = nil }
             stalled.insert(final)
             return true
