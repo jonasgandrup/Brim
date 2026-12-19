@@ -315,10 +315,37 @@ extension NotchController {
         menuBarItemsReader = reader
         previewPointer = nil; countdown.cancel(); updateInteraction(scheduleHover: false)
     }
+    /// Screen changes during preview capture can replace the panel. Check the
+    /// live window at each stage, including the overlap with a desktop transition.
+    private func verifySwitcherTransition(fromExpanded: Bool) async -> Bool {
+        setExpanded(fromExpanded)
+        previewPointer = fromExpanded ? surfaceFrame.map { CGPoint(x: $0.midX, y: $0.midY) } : CGPoint(x: -10000, y: -10000)
+        defer { previewPointer = nil }
+        try? await Task.sleep(for: .milliseconds(250))
+        let initial: IslandPresentation = fromExpanded ? .expanded : .compact
+        let started = shelfHasFiles && presentation == initial && panel?.isVisible == true
+        previewPointer = CGPoint(x: -10000, y: -10000)
+        setSwitcherOverlayActive(true)
+        try? await Task.sleep(for: .milliseconds(420))
+        let hidden = tuckedAway && presentation == .hidden && panel?.isVisible == false
+        let passive = panel?.ignoresMouseEvents == true
+        setAway(.desktopMoving, true)
+        setSwitcherOverlayActive(false)
+        let overlap = tuckedAway && presentation == .hidden && panel?.isVisible == false
+        setAway(.desktopMoving, false, settle: .milliseconds(120))
+        let waiting = presentation == .hidden && panel?.ignoresMouseEvents == true && panel?.isVisible == false
+        try? await Task.sleep(for: .milliseconds(450))
+        let restored = !transitioning && presentation == .compact && panel?.isVisible == true
+        let stages = ["started": started, "hidden": hidden, "ignoresMouse": passive,
+                      "overlap": overlap, "waiting": waiting, "restored": restored]
+        let prefix = fromExpanded ? "switcher.expanded." : "switcher.compact."
+        for (stage, passed) in stages { smoke.activityChecks[prefix + stage] = passed }
+        return stages.values.allSatisfy { $0 }
+    }
+
     func exportPreview(to directory: URL) async -> [String] {
-        guard let panel else { return [] }
+        guard let initialFrame = panel?.frame else { return [] }
         var result: [String] = []
-        let initialFrame = panel.frame
         smoke.idleHoverOpensIsland = await verifyIdleHover()
         for preview in 0..<21 {
             let isExpanded = preview != 0 && preview != 9 && (preview < 10 || preview >= 12) && preview != 16 && preview != 19
@@ -380,14 +407,12 @@ extension NotchController {
         try? await Task.sleep(for: .milliseconds(650))
         if await capturePanel(named: "essentials-home.png", in: directory) { result.append("essentials-home.png") }
         preferences?.level = level
-        dismissFeedback(); countdown.cancel(); clipboard.clear(); shelf.add([Bundle.main.bundleURL.appendingPathComponent("Contents/Info.plist")]); selectedTab = .files; previewPointer = nil
-        setSwitcherOverlayActive(true)
-        try? await Task.sleep(for: .milliseconds(420))
-        let stayedHidden = tuckedAway && !panel.isVisible
-        setAway(.desktopMoving, true); setSwitcherOverlayActive(false); setAway(.desktopMoving, false, settle: .milliseconds(120))
-        smoke.switcherTucksIsland = stayedHidden && presentation == .hidden && panel.ignoresMouseEvents && !panel.isVisible
-        try? await Task.sleep(for: .milliseconds(450))
-        smoke.switcherTucksIsland = smoke.switcherTucksIsland && !tuckedAway && panel.isVisible
+        dismissFeedback(); countdown.cancel(); clipboard.clear()
+        shelf.add([Bundle.main.bundleURL.appendingPathComponent("Contents/Info.plist")])
+        selectedTab = .files
+        let fromExpanded = await verifySwitcherTransition(fromExpanded: true)
+        let fromCompact = await verifySwitcherTransition(fromExpanded: false)
+        smoke.switcherTucksIsland = fromExpanded && fromCompact
         shelf.clear(); shelfSelected = false
         for _ in 0..<3 {
             setExpanded(false)
@@ -402,7 +427,7 @@ extension NotchController {
             try? await Task.sleep(for: .milliseconds(25))
         }
         try? await Task.sleep(for: .milliseconds(250))
-        smoke.rapidTabChangesSettle = displayedTab == selectedTab && selectedTab == .files && paneOpacity == 1 && panel.frame == initialFrame
+        smoke.rapidTabChangesSettle = displayedTab == selectedTab && selectedTab == .files && paneOpacity == 1 && panel?.frame == initialFrame
         previewPointer = nil
         let menu = NSMenu(title: "Preview menu tracking")
         NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: menu)
@@ -415,7 +440,7 @@ extension NotchController {
         smoke.pointerExitClosesPromptly = !expanded
         setExpanded(false)
         try? await Task.sleep(for: .milliseconds(250))
-        smoke.transitionsKeepPanelStable = panel.frame == initialFrame
+        smoke.transitionsKeepPanelStable = panel?.frame == initialFrame
         return result
     }
 }
