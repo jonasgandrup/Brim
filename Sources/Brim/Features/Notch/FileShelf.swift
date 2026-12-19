@@ -93,7 +93,14 @@ final class FileShelf {
         files[index] = ShelfFile(url: normalized)
         if selectedURLs.remove(previous) != nil { selectedURLs.insert(normalized) }
     }
-    func clear() { files.removeAll(); selectedURLs.removeAll(); message = nil }
+    @ObservationIgnored private var dropGeneration = 0
+
+    func clear() {
+        dropGeneration += 1
+        files.removeAll()
+        selectedURLs.removeAll()
+        message = nil
+    }
     private func save() {
         guard let persistence else { return }
         let saved = bookmarks.snapshot(for: files) { url in
@@ -114,16 +121,48 @@ final class FileShelf {
         if !urls.isEmpty { add(urls); message = nil }
         Log.shelf.debug("Restored \(urls.count) of \(bookmarks.count) shelf files")
     }
-    /// Collects every dropped provider first, so the shelf reports one result for the whole drop.
+    /// Providers can finish in any order. Keep the order supplied by Finder.
     @MainActor private final class DropBatch {
-        var urls: [URL] = []
+        var urls: [URL?]
         var remaining: Int
-        init(count: Int) { remaining = count }
+        init(count: Int) {
+            urls = Array(repeating: nil, count: count)
+            remaining = count
+        }
     }
+
+    /// Resolving paths, checking remote volumes and making bookmarks must not
+    /// block pointer handling or layout. Only the final merge touches the UI.
+    @concurrent private static func prepareDrop(_ urls: [URL], existing: [ShelfFile], persist: Bool) async -> [(ShelfFile, Data?)] {
+        let next = ShelfFile.adding(urls, to: existing)
+        return next.dropFirst(existing.count).map { file in
+            let reference = persist ? try? file.url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) : nil
+            return (file, reference)
+        }
+    }
+
+    private func finishDrop(_ urls: [URL], generation: Int, completion: @MainActor ([URL]) -> Void) async {
+        guard generation == dropGeneration, !urls.isEmpty else { return }
+        let prepared = await Self.prepareDrop(urls, existing: files, persist: persistence != nil)
+        guard generation == dropGeneration, !Task.isCancelled else { return }
+        // A second drop may have finished, or the user may have edited the shelf.
+        // Never restore an old snapshot over those changes.
+        let current = positions
+        var additions: [ShelfFile] = []
+        for (file, data) in prepared where current[file.url] == nil {
+            if let data, persistence != nil { bookmarks.restore(data, for: file.url, isStale: false) }
+            additions.append(file)
+        }
+        if !additions.isEmpty { files.append(contentsOf: additions) }
+        message = additions.isEmpty ? String(localized: "No new accessible files were added.") : nil
+        completion(urls)
+    }
+
     func accept(_ providers: [NSItemProvider], then completion: @escaping @MainActor ([URL]) -> Void = { _ in }) -> Bool {
         let compatible = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
         let batch = DropBatch(count: compatible.count)
-        for provider in compatible {
+        let generation = dropGeneration
+        for (index, provider) in compatible.enumerated() {
             provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { [weak self] item, _ in
                 let url: URL?
                 if let value = item as? URL { url = value }
@@ -131,9 +170,11 @@ final class FileShelf {
                 else if let text = item as? String { url = URL(string: text) }
                 else { url = nil }
                 Task { @MainActor in
-                    if let url, url.isFileURL { batch.urls.append(url) }
+                    if let url, url.isFileURL { batch.urls[index] = url }
                     batch.remaining -= 1
-                    if batch.remaining == 0, !batch.urls.isEmpty { _ = self?.add(batch.urls); completion(batch.urls) }
+                    if batch.remaining == 0 {
+                        await self?.finishDrop(batch.urls.compactMap { $0 }, generation: generation, completion: completion)
+                    }
                 }
             }
         }

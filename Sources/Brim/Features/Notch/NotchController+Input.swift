@@ -79,7 +79,9 @@ extension NotchController {
     func airDrop(_ providers: [NSItemProvider]) -> Bool {
         shelf.accept(providers) { [weak self] urls in
             guard let self else { return }
-            self.shelf.select(Set(urls.map(\.standardizedFileURL)))
+            self.shelf.select(Set(urls))
+            // A failed drop must never fall back to the first unrelated shelf item.
+            guard !self.shelf.selectedURLs.isEmpty else { return }
             self.shelf.actions.airDrop()
         }
     }

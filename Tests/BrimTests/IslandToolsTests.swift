@@ -528,3 +528,31 @@ private func alarmDefaults(saved: Date, repeating: AlarmRepeat) throws -> (UserD
     shelf.select([urls[1]])
     #expect(shelf.selectedURLs.isEmpty && shelf.availableSelection.isEmpty)
 }
+
+@Test @MainActor func providerBatchesMergeInOrderAndRespectClear() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let urls = (0..<12).map { directory.appendingPathComponent("file-\($0)").standardizedFileURL }
+    for url in urls { try Data().write(to: url) }
+    let suite = "BrimTests.Drops." + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let shelf = FileShelf()
+    shelf.persistence = defaults
+    let providers = urls.map { NSItemProvider(object: $0 as NSURL) }
+    #expect(shelf.accept(providers) { _ in Issue.record("Cleared drop completed") })
+    shelf.clear()
+    let reversed = Array(providers.reversed())
+    var completed = 0
+    #expect(shelf.accept(reversed) { _ in completed += 1 })
+    #expect(shelf.accept(reversed) { _ in completed += 1 })
+    shelf.add([urls[0]])
+    for _ in 0..<200 where completed < 2 { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(completed == 2)
+    let expected = [urls[0]] + urls.dropFirst().reversed()
+    #expect(shelf.files.map(\.url) == expected)
+    let restored = FileShelf()
+    restored.restore(from: defaults)
+    #expect(restored.files.map(\.url) == expected)
+}
