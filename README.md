@@ -10,6 +10,14 @@ Brim is a small native Mac app that lives around your camera. Music, timers, cha
 
 It has no accounts and no cloud, and it asks for a permission only when a feature you turned on needs it.
 
+## What’s new in Brim 0.4.3
+
+Brim starts faster and prepares the island as you hover. Large file drops run in the background, window search reuses work as you type, and the media helper can sleep when your Mac is quiet.
+
+You can now check for updates in **Settings → General → Software Update**. Daily checks are optional.
+
+[Get Brim](#get-brim) · [Release notes](https://github.com/jonasgandrup/Brim/releases/tag/v0.4.3)
+
 ## Around the notch
 
 What's happening sits on either side of the camera, and it stays out of your way:
@@ -115,11 +123,17 @@ Two experiments that lean on your Mac's sensors. Fun, and a little unpredictable
 
 ## Get Brim
 
-**[Download Brim](https://github.com/jonasgandrup/Brim/releases/latest)** for a Mac with Apple Silicon and macOS 14 or later. Macs with a notch get the most from it, and other displays can show a floating island if you turn that on.
+Brim runs on Apple Silicon Macs with macOS 14 or later. On displays without a notch, you can turn on a floating island in Settings.
 
-1. Open the disk image and drag Brim to Applications.
-2. Open Brim from Applications. The published 0.4.2 download is locally signed. If macOS cannot verify it, you can build from source below.
-3. In builds with **Settings → General → Software Update**, use Check Now to check GitHub manually. Daily checks are opt-in. Local builds link to the release. Compatible Developer ID builds in Applications can install verified updates when you choose **Update and Restart**.
+**Before you download**
+
+Brim 0.4.3 uses a local signature and has not been notarized by Apple. macOS may warn that it can’t verify Brim or prevent it from opening. [Learn about these alerts from Apple](https://support.apple.com/en-us/102445).
+
+**[Download Brim 0.4.3 for Mac](https://github.com/jonasgandrup/Brim/releases/download/v0.4.3/Brim-0.4.3.dmg)**
+
+1. Quit Brim from the menu bar if it’s running.
+2. Open the disk image and drag Brim to Applications. If you’re updating, choose **Replace**.
+3. Eject the disk image and open Brim from Applications.
 
 Prefer to build it yourself? You only need Apple's free Command Line Tools:
 
