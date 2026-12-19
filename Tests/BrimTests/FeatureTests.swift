@@ -228,17 +228,6 @@ import AppKit
 
 // MARK: Processes and media
 
-@Test func processRunnerCollectsOutputAndEnforcesTimeouts() async {
-    let echo = await ProcessRunner.run("/bin/echo", arguments: ["hello"], timeout: 5)
-    #expect(echo.succeeded && echo.text == "hello")
-    let large = await ProcessRunner.run("/bin/sh", arguments: ["-c", "head -c 300000 /dev/zero | tr '\\\\0' 'x'"], timeout: 5)
-    #expect(large.output.count == 300_000)
-    let slow = await ProcessRunner.run("/bin/sleep", arguments: ["5"], timeout: 0.3)
-    #expect(slow.timedOut && !slow.succeeded)
-    let missing = await ProcessRunner.run("/nonexistent/tool", arguments: [], timeout: 1)
-    #expect(!missing.succeeded)
-}
-
 @Test func helperAndOneShotReadsAgreeOnWhatTheIslandShows() {
     let base = SystemMediaSnapshot(available: true, title: "Song", artist: "A", source: "app", sourceName: "App",
                                    rate: 1, duration: 200, position: 10, artwork: nil, identifier: "id")

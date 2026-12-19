@@ -1,5 +1,4 @@
 import Foundation
-import os
 
 /// How this process was launched. Read once, so feature code never parses launch arguments itself.
 enum AppEnvironment {
@@ -22,15 +21,4 @@ enum AppEnvironment {
     static var defaults: UserDefaults { isSmokeTest ? (UserDefaults(suiteName: smokeSuite) ?? .standard) : .standard }
     /// Feature state that persists (pinned player, shelf, timer). Unit tests get none unless they inject a suite.
     static var persistentDefaults: UserDefaults? { isBundledApp ? defaults : nil }
-}
-
-/// Unified logging. View with `log stream --predicate 'subsystem == "dk.jonasgandrup.Sense"'`.
-enum Log {
-    private static let subsystem = "dk.jonasgandrup.Sense"
-    static let media = Logger(subsystem: subsystem, category: "media")
-    static let island = Logger(subsystem: subsystem, category: "island")
-    static let system = Logger(subsystem: subsystem, category: "system")
-    static let calendar = Logger(subsystem: subsystem, category: "calendar")
-    static let shelf = Logger(subsystem: subsystem, category: "shelf")
-    static let app = Logger(subsystem: subsystem, category: "app")
 }
