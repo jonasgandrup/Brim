@@ -702,13 +702,9 @@ import Observation
 
 @Test func audioChangesOnlyDescribeTransitionsBetweenKnownOutputs() {
     var changes = AudioOutputChanges()
-    #expect(!changes.changed(to: 0))
-    #expect(!changes.changed(to: 7))
-    #expect(!changes.changed(to: 7))
-    #expect(changes.changed(to: 14))
-    #expect(!changes.changed(to: 0))
-    #expect(!changes.changed(to: 9))
-    #expect(changes.changed(to: 7))
+    let devices: [AudioDeviceID] = [0, 7, 7, 14, 0, 9, 7]
+    let transitions = devices.map { changes.changed(to: $0) }
+    #expect(transitions == [false, false, false, true, false, false, true])
 }
 
 @Test func soundOutputsUseTheirDeviceSymbol() {
