@@ -89,3 +89,19 @@ import Testing
     await task.value
     #expect(started == 2)
 }
+
+@Test func preparedSearchMatchesFoundationAcrossCharacterSets() {
+    let titles = ["", "BUDGET-v2.1 (Q1)", "A/B+A? 100%", "Århus", "Re\u{301}sume\u{301}",
+                  "東京", "Å\u{0}B", "A\u{0}B", "İstanbul", "Straße", "🍏"]
+    for title in titles {
+        let text = SwitcherFilter.Text(title: title, app: "TextEdit")
+        let joined = title + " TextEdit"
+        for query in ["", "  ", "text B", "a/b+a?", "budget v2.1", "100%", "resume", "århus",
+                      "a", "straße", "STRASSE", "a\u{0}b", "東", "🍏", "İ", "a B"] {
+            let expected = query.split(separator: " ").allSatisfy {
+                joined.range(of: String($0), options: [.caseInsensitive, .diacriticInsensitive]) != nil
+            }
+            #expect(SwitcherFilter(query: query).matches(text) == expected)
+        }
+    }
+}

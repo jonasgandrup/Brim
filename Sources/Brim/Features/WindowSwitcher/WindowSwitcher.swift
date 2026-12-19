@@ -14,6 +14,7 @@ final class SwitcherWindow: Identifiable {
     /// The window server's number for this window, which pairs it exactly with its screen image.
     let windowID: CGWindowID?
     var thumbnail: NSImage?
+    @ObservationIgnored lazy var searchText = SwitcherFilter.Text(title: title, app: app.localizedName ?? "")
     init(element: AXUIElement, app: NSRunningApplication, title: String, frame: CGRect, minimized: Bool, windowID: CGWindowID? = nil) {
         self.element = element; self.app = app; self.title = title; self.frame = frame; self.minimized = minimized; self.windowID = windowID
     }
@@ -120,7 +121,7 @@ final class WindowSwitcher {
     private func filterWindows() {
         guard !query.isEmpty else { shown = windows; return }
         let filter = SwitcherFilter(query: query)
-        shown = windows.filter { filter.matches(title: $0.title, app: $0.app.localizedName ?? "") }
+        shown = windows.filter { filter.matches($0.searchText) }
     }
     var onVisibilityChanged: (Bool) -> Void = { _ in }
     var selected = 0

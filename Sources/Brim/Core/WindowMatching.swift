@@ -37,10 +37,44 @@ enum ThumbnailMatch {
 }
 
 struct SwitcherFilter {
+    /// Prepared only when a switcher session enters search. A title never
+    /// changes during that session, even as the query and previews change.
+    struct Text {
+        fileprivate let original: String
+        fileprivate let lowercaseASCII: String?
+
+        init(title: String, app: String) {
+            original = title + " " + app
+            lowercaseASCII = plainASCII(original) ? original.lowercased() : nil
+        }
+    }
+
     private let words: [String]
-    init(query: String) { words = query.split(separator: " ").map(String.init) }
+    private let asciiWords: [String]?
+
+    init(query: String) {
+        words = query.split(separator: " ").map(String.init)
+        asciiWords = Self.plainASCII(query) ? words.map { $0.lowercased() } : nil
+    }
+
+    private static func plainASCII(_ text: String) -> Bool {
+        text.utf8.allSatisfy { (32...126).contains($0) }
+    }
+
+    func matches(_ text: Text) -> Bool {
+        // Printable ASCII excludes NUL, accents and multi-byte case mappings.
+        // Keep Foundation's full Unicode matching everywhere else.
+        if let asciiWords, let letters = text.lowercaseASCII {
+            return letters.withCString { bytes in
+                asciiWords.allSatisfy { word in
+                    word.withCString { strstr(bytes, $0) != nil }
+                }
+            }
+        }
+        return words.allSatisfy { text.original.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+    }
+
     func matches(title: String, app: String) -> Bool {
-        let haystack = title + " " + app
-        return words.allSatisfy { haystack.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+        matches(Text(title: title, app: app))
     }
 }

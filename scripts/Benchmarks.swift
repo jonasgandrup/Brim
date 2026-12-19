@@ -126,10 +126,11 @@ import CoreGraphics
         }
         let titles = (0..<count).map { "Proposal \($0) - Budget draft - September" }
         await measure("Filter 200 window titles across six keystrokes") {
+            let prepared = titles.map { SwitcherFilter.Text(title: $0, app: "TextEdit") }
             var matches = 0
             for query in ["b", "bu", "bud", "budg", "budge", "budget"] {
                 let filter = SwitcherFilter(query: query)
-                matches += titles.filter { filter.matches(title: $0, app: "TextEdit") }.count
+                matches += prepared.filter(filter.matches).count
             }
             precondition(matches == 6 * count)
             return matches
