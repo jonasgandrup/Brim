@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// A notice takes its width from the text. A normal pane takes its height
 /// from SwiftUI. The window and the pointer use the same sizing decision.

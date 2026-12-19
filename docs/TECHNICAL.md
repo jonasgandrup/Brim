@@ -87,6 +87,9 @@ Reference for compatibility behavior only: [MRNowPlayingRequest / controller res
 
 Brim uses an event tap only while the switcher is enabled and Accessibility is granted. The tap runs on a thread of its own: while the switcher is closed, every key but its Tab chord passes straight through without waiting for Brim's main thread. It intercepts the configured Tab chord and navigation while the switcher is visible, rather than consuming every system shortcut. Stopping/disabling the feature removes the tap. If the tap cannot be created, Settings reports the failure; some configurations also require Input Monitoring. Secure Input, protected sessions, and system-reserved contexts may prevent interception. The panel appears on the display containing the pointer, and enumerates windows from running regular applications across displays.
 
+Window discovery reads five Accessibility attributes per window in one request, with individual reads for providers that reject batching. Discovery and ordering run off the main actor. Previews start with the selection and its neighbors. Up to four captures can run concurrently, and each completion frees a slot immediately. Dismissing the panel cancels the group and discards late results. The benchmark models uneven capture times with sleeps. Actual capture latency depends on ScreenCaptureKit and the source apps.
+
+
 Thumbnails are matched to windows by their window-server number (read with `_AXUIElementGetWindow`, loaded at runtime), falling back to the same app's window with matching bounds; uncertain matches are omitted. Without Screen Recording, cards say so instead of showing a preview. A live snapshot is not guaranteed for a minimized or protected window. AX failures (closed windows, apps refusing focus) are left to macOS; the system has final authority over activation and Spaces.
 
 ### Native trackpad weighing

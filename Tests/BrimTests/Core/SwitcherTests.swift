@@ -1,0 +1,91 @@
+import Foundation
+import Testing
+@testable import Brim
+
+@Test func switcherWrapsBothDirections() {
+    #expect(SwitcherSelection.next(2, count: 3, backwards: false) == 0)
+    #expect(SwitcherSelection.next(0, count: 3, backwards: true) == 2)
+    #expect(SwitcherSelection.next(0, count: 0, backwards: false) == 0)
+    #expect(SwitcherSelection.next(0, count: 1, backwards: true) == 0)
+}
+
+@Test func switcherOrdersFrontmostThenMostRecentlyUsed() {
+    let recent: [pid_t] = [10, 30, 20]
+    let ranks = SwitcherOrder(frontmost: 10, recent: recent)
+    let order: [pid_t] = [20, 40, 30, 10].sorted { ranks.rank($0) < ranks.rank($1) }
+    #expect(order == [10, 30, 20, 40])
+}
+
+@Test func switcherOrdersWindowsFrontToBackAcrossApps() {
+    // Two apps with two windows each: the stack says which was used last, not which app.
+    let ids: [UInt32?] = [11, 12, 21, 22, nil, 31]
+    let ranks = [0, 0, 1, 1, 2, 3]
+    #expect(SwitcherOrder.positions(windowIDs: ids, appRanks: ranks, stack: [11: 0, 21: 1, 12: 2, 22: 3]) == [0, 2, 1, 3, 4, 5])
+    #expect(SwitcherOrder.positions(windowIDs: ids, appRanks: ranks, stack: [:]) == [0, 1, 2, 3, 4, 5])
+    #expect(SwitcherSelection.initial(count: 3, firstIsCurrent: true, backwards: false) == 1)
+    #expect(SwitcherSelection.initial(count: 3, firstIsCurrent: false, backwards: false) == 0)
+    #expect(SwitcherSelection.initial(count: 1, firstIsCurrent: true, backwards: false) == 0)
+    #expect(SwitcherSelection.initial(count: 3, firstIsCurrent: true, backwards: true) == 2)
+    #expect(SwitcherSelection.initial(count: 0, firstIsCurrent: true, backwards: false) == 0)
+}
+
+@Test func switcherKeepsFirstRankAndStableTies() {
+    let order = SwitcherOrder(frontmost: 2, recent: [1, 2, 1, 3])
+    #expect(order.rank(1) == 1)
+    #expect(order.rank(2) == 0)
+    #expect(order.rank(3) < order.rank(42))
+    #expect(SwitcherOrder.positions(windowIDs: [nil, 2, 3, 4, nil], appRanks: [1, 1, 1, 0, 1],
+                                    stack: [3: 0]) == [2, 3, 0, 1, 4])
+}
+
+@Test func switcherPrioritizesClosestPreviews() {
+    for count in 0...40 {
+        for selection in -1...count {
+            let expected = (0..<count).sorted { abs($0 - selection) < abs($1 - selection) }
+            #expect(PreviewQueue.positions(count: count, selection: selection) == expected)
+        }
+    }
+}
+
+@Test @MainActor func switcherRefillsPreviewSlotsAsTheyFinish() async throws {
+    var active = 0
+    var peak = 0
+    var finished: [Int] = []
+    let gate = AsyncStream<Void>.makeStream()
+    // Bound a failure if the queue ever goes back to waiting for an entire batch.
+    let timeout = Task {
+        try? await Task.sleep(for: .seconds(2))
+        gate.continuation.finish()
+    }
+    defer { timeout.cancel() }
+    await PreviewQueue.run(count: 12, limit: 2) { index in
+        active += 1
+        peak = max(active, peak)
+        if index == 0 { for await _ in gate.stream {} }
+        finished.append(index)
+        active -= 1
+        if index == 2 { gate.continuation.finish() }
+    }
+    #expect(peak <= 2)
+    #expect(finished.sorted() == Array(0..<12))
+    let third = try #require(finished.firstIndex(of: 2))
+    let first = try #require(finished.firstIndex(of: 0))
+    #expect(third < first)
+}
+
+@Test @MainActor func switcherCancelsQueuedPreviews() async {
+    let ready = AsyncStream<Void>.makeStream()
+    var started = 0
+    let task = Task {
+        await PreviewQueue.run(count: 100, limit: 2) { _ in
+            started += 1
+            if started == 2 { ready.continuation.finish() }
+            try? await Task.sleep(for: .seconds(2))
+        }
+        ready.continuation.finish()
+    }
+    for await _ in ready.stream {}
+    task.cancel()
+    await task.value
+    #expect(started == 2)
+}

@@ -19,12 +19,6 @@ import Observation
     let factor = try #require(ScaleCalibration.factor(knownGrams: 50, pressure: 0.6, baseline: 0.1))
     #expect(abs(factor - 100) < 0.0001)
 }
-@Test func switcherWrapsBothDirections() {
-    #expect(SwitcherSelection.next(2, count: 3, backwards: false) == 0)
-    #expect(SwitcherSelection.next(0, count: 3, backwards: true) == 2)
-    #expect(SwitcherSelection.next(0, count: 0, backwards: false) == 0)
-    #expect(SwitcherSelection.next(0, count: 1, backwards: true) == 0)
-}
 @Test func islandStepsAsideOnlyForWhatItReallyCovers() {
     let wings = MenuBarClearance.wings(of: CGRect(x: 100, y: 0, width: 300, height: 32), cutoutWidth: 200)
     #expect(wings == [100...150, 350...400])
@@ -499,12 +493,6 @@ import Observation
     #expect(HingeMotion.settledReference(angle: 130, reference: 120, stillFor: 5) == 120)
 }
 
-@Test func switcherOrdersFrontmostThenMostRecentlyUsed() {
-    let recent: [pid_t] = [10, 30, 20]
-    let order = [20, 40, 30, 10].sorted { WindowSwitcher.rank($0, frontmost: 10, recent: recent) < WindowSwitcher.rank($1, frontmost: 10, recent: recent) }
-    #expect(order == [10, 30, 20, 40])
-}
-
 @Test func stopwatchClockKeepsRunningMonotonically() {
     let a = ClockTools.continuousNow
     #expect(ClockTools.continuousNow >= a)
@@ -831,19 +819,6 @@ import Observation
     // Choosing nothing changes nothing.
     preferences.level = nil
     #expect(!preferences.systemChanges && preferences.showFiles)
-}
-
-@Test func switcherOrdersWindowsFrontToBackAcrossApps() {
-    // Two apps with two windows each: the stack says which was used last, not which app.
-    let ids: [CGWindowID?] = [11, 12, 21, 22, nil, 31]
-    let ranks = [0, 0, 1, 1, 2, 3]
-    #expect(SwitcherOrder.positions(windowIDs: ids, appRanks: ranks, stack: [11: 0, 21: 1, 12: 2, 22: 3]) == [0, 2, 1, 3, 4, 5])
-    #expect(SwitcherOrder.positions(windowIDs: ids, appRanks: ranks, stack: [:]) == [0, 1, 2, 3, 4, 5])
-    #expect(SwitcherSelection.initial(count: 3, firstIsCurrent: true, backwards: false) == 1)
-    #expect(SwitcherSelection.initial(count: 3, firstIsCurrent: false, backwards: false) == 0)
-    #expect(SwitcherSelection.initial(count: 1, firstIsCurrent: true, backwards: false) == 0)
-    #expect(SwitcherSelection.initial(count: 3, firstIsCurrent: true, backwards: true) == 2)
-    #expect(SwitcherSelection.initial(count: 0, firstIsCurrent: true, backwards: false) == 0)
 }
 
 @Test @MainActor func onlyPeopleWhoAlreadyUsedNowPlayingKeepMusicAndSpotifyAccess() throws {

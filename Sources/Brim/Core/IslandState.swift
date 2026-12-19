@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// Tells a pointer resting on the island from one passing through or brushing its edge on the way to a tab.
 /// The rest timer restarts whenever the pointer really moves, and once the island has opened and closed

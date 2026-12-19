@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 enum ThumbnailMatch {
     struct Candidate: Equatable { let windowID: UInt32; let pid: pid_t; let title: String?; let frame: CGRect }

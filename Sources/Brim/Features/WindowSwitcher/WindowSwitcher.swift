@@ -19,53 +19,6 @@ final class SwitcherWindow: Identifiable {
     }
 }
 
-/// Accessibility has no public window number, so previews used to be matched by title and position,
-/// which fails whenever an app reports a different title to each API. `_AXUIElementGetWindow` is the
-/// long-standing call window managers use for this; it's looked up at runtime and simply skipped if absent.
-enum AXWindowNumber {
-    private typealias GetWindow = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
-    private static let function: GetWindow? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow")
-        .map { unsafeBitCast($0, to: GetWindow.self) }
-    static func of(_ element: AXUIElement) -> CGWindowID? {
-        guard let function else { return nil }
-        var id: CGWindowID = 0
-        return function(element, &id) == .success && id != 0 ? id : nil
-    }
-}
-
-enum SwitcherSelection {
-    static func next(_ current: Int, count: Int, backwards: Bool) -> Int {
-        guard count > 0 else { return 0 }
-        return (current + (backwards ? -1 : 1) + count) % count
-    }
-    /// One Tab reaches the previous window, unless the first in the list isn't the one you're already in.
-    static func initial(count: Int, firstIsCurrent: Bool, backwards: Bool) -> Int {
-        guard count > 0 else { return 0 }
-        return backwards ? count - 1 : (firstIsCurrent ? min(1, count - 1) : 0)
-    }
-}
-
-enum SwitcherOrder {
-    /// Front to back, whichever app each window belongs to. Windows that aren't on screen, like minimized ones,
-    /// follow in the order their apps were last used. Returns positions in the original list.
-    static func positions(windowIDs: [CGWindowID?], appRanks: [Int], stack: [CGWindowID: Int]) -> [Int] {
-        windowIDs.indices.sorted { first, second in
-            switch (windowIDs[first].flatMap { stack[$0] }, windowIDs[second].flatMap { stack[$0] }) {
-            case let (a?, b?): a < b
-            case (_?, nil): true
-            case (nil, _?): false
-            case (nil, nil): appRanks[first] != appRanks[second] ? appRanks[first] < appRanks[second] : first < second
-            }
-        }
-    }
-    /// Reading window numbers and their stacking order needs no permission.
-    nonisolated static func currentStack() -> [CGWindowID: Int] {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [:] }
-        let normal = list.filter { $0[kCGWindowLayer as String] as? Int == 0 }.compactMap { $0[kCGWindowNumber as String] as? CGWindowID }
-        return Dictionary(normal.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
-    }
-}
-
 /// The panel is as wide as its windows, like the system's app switcher, and scrolls only past the screen's width.
 enum SwitcherLayout {
     static let tile = CGSize(width: 150, height: 94)
@@ -349,68 +302,16 @@ final class WindowSwitcher {
         selected = min(selected, max(0, shown.count - 1))
         refitPanel()
     }
-    nonisolated private static func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else { return nil }
-        return value
-    }
-    nonisolated static func rank(_ pid: pid_t, frontmost: pid_t?, recent: [pid_t]) -> Int {
-        if pid == frontmost { return 0 }
-        return (recent.firstIndex(of: pid) ?? recent.count) + 1
-    }
-    /// Plain window data read off the main thread; Accessibility calls can stall on unresponsive apps.
-    struct RawWindow: @unchecked Sendable {
-        let element: AXUIElement
-        let pid: pid_t
-        let title: String?
-        let frame: CGRect
-        let minimized: Bool
-        let windowID: CGWindowID?
-    }
-    nonisolated private static func scan(pids: [pid_t], includeMinimized: Bool) -> [RawWindow] {
-        var result: [RawWindow] = []
-        for pid in pids {
-            guard !Task.isCancelled else { return [] }
-            let application = AXUIElementCreateApplication(pid)
-            AXUIElementSetMessagingTimeout(application, 0.06)
-            guard let elements = attribute(application, kAXWindowsAttribute) as? [AXUIElement] else { continue }
-            for element in elements {
-                guard !Task.isCancelled else { return [] }
-                let subrole = attribute(element, kAXSubroleAttribute) as? String
-                guard subrole == kAXStandardWindowSubrole || subrole == kAXDialogSubrole else { continue }
-                let minimized = attribute(element, kAXMinimizedAttribute) as? Bool ?? false
-                if minimized && !includeMinimized { continue }
-                var origin = CGPoint.zero; var size = CGSize.zero
-                if let value = attribute(element, kAXPositionAttribute), CFGetTypeID(value) == AXValueGetTypeID() {
-                    AXValueGetValue(unsafeDowncast(value, to: AXValue.self), .cgPoint, &origin)
-                }
-                if let value = attribute(element, kAXSizeAttribute), CFGetTypeID(value) == AXValueGetTypeID() {
-                    AXValueGetValue(unsafeDowncast(value, to: AXValue.self), .cgSize, &size)
-                }
-                guard size.width > 80, size.height > 50 else { continue }
-                result.append(RawWindow(element: element, pid: pid, title: attribute(element, kAXTitleAttribute) as? String,
-                                        frame: CGRect(origin: origin, size: size), minimized: minimized, windowID: AXWindowNumber.of(element)))
-            }
-        }
-        return result
-    }
-    /// Stay off the main actor while inheriting cancellation from the presentation.
-    @concurrent private static func readWindows(pids: [pid_t], includeMinimized: Bool) async -> ([RawWindow], [CGWindowID: Int]) {
-        let raw = scan(pids: pids, includeMinimized: includeMinimized)
-        return (raw, Task.isCancelled ? [:] : SwitcherOrder.currentStack())
-    }
     private func enumerate() async -> [SwitcherWindow] {
         let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
-            .sorted { Self.rank($0.processIdentifier, frontmost: frontmost, recent: recentApps) < Self.rank($1.processIdentifier, frontmost: frontmost, recent: recentApps) }
-        let pids = apps.map(\.processIdentifier)
-        let includeMinimized = preferences?.includeMinimized != false
-        let (raw, stack) = await Self.readWindows(pids: pids, includeMinimized: includeMinimized)
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.processIdentifier != ownPID }
+        let byPID = Dictionary(apps.lazy.map { ($0.processIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
+        let order = SwitcherOrder(frontmost: frontmost, recent: recentApps)
+        let raw = await SwitcherWindowReader.read(pids: apps.map(\.processIdentifier), order: order,
+                                                  includeMinimized: preferences?.includeMinimized != false)
         guard !Task.isCancelled else { return [] }
-        let byPID = Dictionary(apps.map { ($0.processIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
-        let ranks = raw.map { Self.rank($0.pid, frontmost: frontmost, recent: recentApps) }
-        return SwitcherOrder.positions(windowIDs: raw.map(\.windowID), appRanks: ranks, stack: stack).compactMap { position in
-            let window = raw[position]
+        return raw.compactMap { window in
             guard let app = byPID[window.pid] else { return nil }
             let title = window.title.flatMap { $0.isEmpty ? nil : $0 } ?? app.localizedName ?? String(localized: "Untitled")
             return SwitcherWindow(element: window.element, app: app, title: title, frame: window.frame, minimized: window.minimized, windowID: window.windowID)
@@ -467,8 +368,7 @@ final class WindowSwitcher {
         lazy var fallback = Dictionary(grouping: content.windows.map {
             ThumbnailMatch.Candidate(windowID: $0.windowID, pid: $0.owningApplication?.processID ?? 0, title: $0.title, frame: $0.frame)
         }, by: \.pid)
-        // The selected window and its neighbours first, then the rest, four at a time.
-        let order = windows.indices.sorted { abs($0 - selected) < abs($1 - selected) }
+        let order = PreviewQueue.positions(count: windows.count, selection: selected)
         let jobs: [(SwitcherWindow, SCWindow)] = order.compactMap { index in
             let window = windows[index]
             guard !window.minimized else { return nil }
@@ -479,19 +379,10 @@ final class WindowSwitcher {
                   let captured = byID[id] else { return nil }
             return (window, captured)
         }
-        var start = 0
-        while start < jobs.count, !Task.isCancelled, visible {
-            let batch = jobs[start..<min(jobs.count, start + 4)].map { job in
-                Task {
-                    guard !Task.isCancelled else { return }
-                    await self.capture(job.1, into: job.0)
-                }
-            }
-            // The old batch must never publish after Escape, even if another switcher is already visible.
-            await withTaskCancellationHandler {
-                for task in batch { await task.value }
-            } onCancel: { batch.forEach { $0.cancel() } }
-            start += 4
+        await PreviewQueue.run(count: jobs.count, limit: 4) { index in
+            guard !Task.isCancelled, self.visible else { return }
+            let (window, captured) = jobs[index]
+            await self.capture(captured, into: window)
         }
     }
     private func capture(_ captured: SCWindow, into window: SwitcherWindow) async {
@@ -539,7 +430,7 @@ final class WindowSwitcher {
             for delay in [80, 200] {
                 try? await Task.sleep(for: .milliseconds(delay))
                 guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { continue }
-                if let focused = Self.attribute(application, kAXFocusedWindowAttribute), CFEqual(focused, element) { return }
+                if let focused = SwitcherWindowReader.attribute(application, kAXFocusedWindowAttribute), CFEqual(focused, element) { return }
                 raise()
             }
         }

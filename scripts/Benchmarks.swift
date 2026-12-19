@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// Run with scripts/benchmark.sh. Synthetic inputs only, no media or Downloads access.
 @main @MainActor enum Benchmarks {
@@ -66,6 +69,7 @@ import Foundation
                 return result.shown!.title.count + result.upcoming!.title.count
             }
         }
+        await benchmarkSwitcher()
         let frame = CGRect(x: 10, y: 10, width: 800, height: 600)
         let candidates = (1...300).map { ThumbnailMatch.Candidate(windowID: UInt32($0), pid: 7, title: "Editor", frame: frame) }
         await measure("Ambiguous previews, 100 of 300") {
@@ -106,6 +110,39 @@ import Foundation
                     return result.running.count
                 }
             }
+        }
+    }
+
+    static func benchmarkSwitcher() async {
+        let count = 200
+        let ids = (0..<count).map { $0.isMultiple(of: 7) ? nil : UInt32($0) }
+        let ranks = (0..<count).map { $0 % 20 }
+        let stack = Dictionary(uniqueKeysWithValues: (0..<count).map { (UInt32($0), ($0 * 37) % count) })
+        await measure("Order 200 windows and prioritize previews") {
+            let order = SwitcherOrder.positions(windowIDs: ids, appRanks: ranks, stack: stack)
+            let jobs = PreviewQueue.positions(count: order.count, selection: 90)
+            precondition(order.count == count && jobs.first == 90)
+            return jobs.reduce(0) { $0 + order[$1] }
+        }
+        let titles = (0..<count).map { "Proposal \($0) - Budget draft - September" }
+        await measure("Filter 200 window titles across six keystrokes") {
+            var matches = 0
+            for query in ["b", "bu", "bud", "budg", "budge", "budget"] {
+                let filter = SwitcherFilter(query: query)
+                matches += titles.filter { filter.matches(title: $0, app: "TextEdit") }.count
+            }
+            precondition(matches == 6 * count)
+            return matches
+        }
+        // Deterministic service times model uneven capture latency. No screen access.
+        await measure("Schedule 16 simulated captures with four workers") {
+            var finished = 0
+            await PreviewQueue.run(count: 16, limit: 4) { index in
+                try? await Task.sleep(for: .milliseconds(index.isMultiple(of: 4) ? 8 : 1))
+                finished += 1
+            }
+            precondition(finished == 16)
+            return finished
         }
     }
 }
