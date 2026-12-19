@@ -3,74 +3,53 @@ import ServiceManagement
 
 /// Laid out like System Settings: a sidebar of colored icons and grouped forms with a header per page.
 struct SettingsView: View {
-    @Bindable var model: BrimAppModel
+    let model: BrimAppModel
     private var preferences: Preferences { model.preferences }
     var body: some View {
         HStack(spacing: 0) {
-            sidebar
+            SettingsSidebar(model: model)
                 .frame(width: 236)
                 .background { SidebarMaterial().ignoresSafeArea() }
             Divider().ignoresSafeArea()
-            Form {
-                Section {
-                    if model.page == .notch, let section = model.islandSection {
-                        Button("Island", systemImage: "chevron.left") { model.islandSection = nil }
-                            .buttonStyle(.borderless).keyboardShortcut("[", modifiers: .command)
-                        SettingsPageHeader(symbol: section.symbol, tint: section.tint, title: .verbatim(section.title), detail: .verbatim(section.subtitle))
-                    } else {
-                        SettingsPageHeader(symbol: model.page.symbol, tint: model.page.tint, title: .verbatim(model.page.title), detail: .verbatim(model.page.subtitle), showsAppIcon: model.page == .welcome)
-                    }
-                }
-                content
-            }
-            .formStyle(.grouped)
-            .id(model.page.id + "/" + (model.islandSection?.id ?? ""))
+            currentForm
+                .id(model.page.id + "/" + (model.islandSection?.id ?? ""))
         }
         .frame(minWidth: 820, minHeight: 560)
     }
 
-    // MARK: Sidebar
-
-    private var sidebar: some View {
-        List(selection: Binding<SettingsPage?>(get: { model.page }, set: { if let page = $0 { model.page = page } })) {
-            HStack(spacing: 10) {
-                BrimMark(size: 34)
-                Text("Brim").font(.system(size: 15, weight: .semibold))
-            }
-            .padding(.vertical, 6)
-            .selectionDisabled()
-            .accessibilityElement(children: .combine)
-            Section {
-                ForEach(SettingsPage.sidebar) { page in
-                    Label {
-                        Text(page.title)
-                    } icon: {
-                        SettingsIcon(symbol: page.symbol, tint: page.tint)
-                    }
-                    .tag(page)
-                }
-            }
-        }
-        .listStyle(.sidebar)
-        .scrollContentBackground(.hidden)
-        .accessibilityLabel("Settings sections")
-    }
-    @ViewBuilder private var content: some View {
+    // Only the selected page pays for its SwiftUI form metadata. The
+    // identity already changes on navigation to reset the scroll position.
+    private var currentForm: AnyView {
         switch model.page {
-        case .welcome: welcome
-        case .general: general
+        case .welcome: form { welcome }
+        case .general: form { general }
         case .notch:
             switch model.islandSection {
-            case nil: notch
-            case .shelf: shelfSettings
-            case .notices: noticeSettings
-            case .battery: batterySettings
-            case .keyboard: keyboardSettings
+            case nil: form { notch }
+            case .shelf: form { shelfSettings }
+            case .notices: form { noticeSettings }
+            case .battery: form { batterySettings }
+            case .keyboard: form { keyboardSettings }
             }
-        case .switcher: switcher
-        case .labs: labs
-        case .permissions: permissions
+        case .switcher: form { switcher }
+        case .labs: form { labs }
+        case .permissions: form { permissions }
         }
+    }
+
+    private func form<Rows: View>(@ViewBuilder rows: () -> Rows) -> AnyView {
+        AnyView(Form {
+            Section {
+                if model.page == .notch, let section = model.islandSection {
+                    Button("Island", systemImage: "chevron.left") { model.islandSection = nil }
+                        .buttonStyle(.borderless).keyboardShortcut("[", modifiers: .command)
+                    SettingsPageHeader(symbol: section.symbol, tint: section.tint, title: .verbatim(section.title), detail: .verbatim(section.subtitle))
+                } else {
+                    SettingsPageHeader(symbol: model.page.symbol, tint: model.page.tint, title: .verbatim(model.page.title), detail: .verbatim(model.page.subtitle), showsAppIcon: model.page == .welcome)
+                }
+            }
+            rows()
+        }.formStyle(.grouped))
     }
 
     // MARK: Welcome
@@ -89,7 +68,7 @@ struct SettingsView: View {
                 Footnote(text: "Brim only asks for access when a feature needs it. No usage analytics. You can enable daily GitHub checks in General.", symbol: "lock.shield")
                 HStack {
                     Spacer()
-                    Button("Continue") { model.permissions.refresh(); model.page = preferences.switcherEnabled ? .permissions : .notch }
+                    Button("Continue") { model.page = preferences.switcherEnabled ? .permissions : .notch }
                         .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                 }
             }

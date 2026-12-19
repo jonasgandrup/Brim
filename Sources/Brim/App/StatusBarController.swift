@@ -225,7 +225,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func stopAlarm() { model.notch.clock.stopAlarm() }
     @objc private func openNowPlaying() { model.notch.openTool(.nowPlaying) }
     @objc private func openTimer() { model.notch.openTimerFromMenu() }
-    @objc private func openPermissions() { model.permissions.refresh(); model.openSettings(page: .permissions) }
+    @objc private func openPermissions() { model.openSettings(page: .permissions) }
     @objc private func openTransfers() { model.notch.openTransfersFromMenu() }
     @objc private func openClipboard() { model.notch.openClipboardFromMenu() }
     @objc private func openAbout() {

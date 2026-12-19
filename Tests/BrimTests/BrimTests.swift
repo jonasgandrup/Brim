@@ -8,6 +8,20 @@ import Testing
 import Observation
 @testable import Brim
 
+@Test func settingsSidebarNavigationAndStatusReadsFollowThePage() {
+    let pages = SettingsPage.sidebar
+    #expect(pages == [.general, .notch, .switcher, .labs, .permissions])
+    for (first, second) in zip(pages, pages.dropFirst()) {
+        #expect(first.adjacent(forward: true) == second)
+        #expect(second.adjacent(forward: false) == first)
+    }
+    #expect(SettingsPage.general.adjacent(forward: false) == nil)
+    #expect(SettingsPage.permissions.adjacent(forward: true) == nil)
+    #expect(SettingsPage.welcome.adjacent(forward: true) == nil)
+    #expect(SettingsPage.allCases.filter { $0.showsLogin } == [.welcome, .general])
+    #expect(SettingsPage.allCases.filter { $0.showsPermissions } == [.labs, .permissions])
+}
+
 @Test func calibrationRequiresRealPositiveDelta() {
     #expect(ScaleCalibration.factor(knownGrams: 50, pressure: 0.2, baseline: 0.2) == nil)
     #expect(ScaleCalibration.factor(knownGrams: 0, pressure: 0.8, baseline: 0.1) == nil)

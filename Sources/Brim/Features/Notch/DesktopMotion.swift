@@ -48,7 +48,15 @@ enum DesktopOverview {
         guard on != wanted else { return }
         wanted = on
         releaseTask?.cancel(); releaseTask = nil
-        if on { if !listening { watch() } } else { releaseSoon() }
+        if on {
+            // Device discovery and reading system gesture preferences can block
+            // the first layout. A short-lived or cancelled presentation needs neither.
+            guard !listening else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.wanted, !self.listening else { return }
+                self.watch()
+            }
+        } else if listening { releaseSoon() }
     }
     func stop() {
         wanted = false; releaseTask?.cancel(); releaseTask = nil

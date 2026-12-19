@@ -99,7 +99,13 @@ final class BrimAppModel {
                  reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, angle: lid.angle)
     }
     var lidSetupStatus: LidSetupStatus { .init(readiness: lidFoldReadiness, capture: lid.captureCheck) }
-    var page: SettingsPage = .general { didSet { if page != oldValue { islandSection = nil } } }
+    var page: SettingsPage = .general {
+        didSet {
+            guard page != oldValue else { return }
+            islandSection = nil
+            if settingsWindow?.isVisible == true { refreshSettingsPage() }
+        }
+    }
     /// A Island sub-page, or nil for the page itself.
     var islandSection: IslandSection?
     var loginEnabled = false
@@ -119,12 +125,18 @@ final class BrimAppModel {
                 if self.preferences.lidEffectEnabled { self.lid.verifyDesktopCapture() }
                 if self.preferences.switcherEnabled { self.switcher.configure(preferences: self.preferences) }
                 if self.preferences.calendarPreview { self.notch.calendar.recheckAccess() }
-                if self.settingsWindow?.isVisible == true { self.refreshLogin() }
+                if self.settingsWindow?.isVisible == true && self.page.showsLogin { self.refreshLogin() }
             }
         }
     }
     private var needsPermissions: Bool {
-        settingsWindow != nil || preferences.switcherEnabled || preferences.lidEffectEnabled
+        preferences.switcherEnabled || preferences.lidEffectEnabled ||
+            (page.showsPermissions && settingsWindow?.isVisible == true)
+    }
+
+    private func refreshSettingsPage() {
+        if page.showsLogin { refreshLogin() }
+        if page.showsPermissions { permissions.refresh() }
     }
 
     func start() {
@@ -208,22 +220,25 @@ final class BrimAppModel {
     }
     func openSettings(page: SettingsPage? = nil) {
         if let page { self.page = page }
+        if settingsWindow?.isVisible != true { refreshSettingsPage() }
         if settingsWindow == nil {
-            refreshLogin()
-            if !needsPermissions { permissions.refresh() }
-            let window = BrimSettingsWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 690), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+            let window = BrimSettingsWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 690), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
             window.title = String(localized: "Brim Settings"); window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
             window.minSize = NSSize(width: 820, height: 600); window.isReleasedWhenClosed = false
+            let frameName = AppEnvironment.isSmokeTest ? "BrimSmokeSettings" : "SenseSettings"
+            // Where it was left; centred only the first time.
+            window.setFrameAutosaveName(frameName); if !window.setFrameUsingName(frameName) { window.center() }
             // AppKit already owns the saved frame and minimum size. Avoid
             // measuring every form for intrinsic, minimum and maximum sizes.
             let hosting = NSHostingView(rootView: SettingsView(model: self))
             hosting.sizingOptions = []
             window.contentView = hosting
-            let frameName = AppEnvironment.isSmokeTest ? "BrimSmokeSettings" : "SenseSettings"
-            // Where it was left; centred only the first time.
-            window.setFrameAutosaveName(frameName); if !window.setFrameUsingName(frameName) { window.center() }
             window.onDiscard = { [weak self] in self?.settingsWindow = nil }
             settingsWindow = window
+            Task { @MainActor [weak self, weak window] in
+                guard window?.isVisible == true else { return }
+                self?.notch.prepareIslandSurface()
+            }
         }
         NSApp.activate(); settingsWindow?.present()
     }

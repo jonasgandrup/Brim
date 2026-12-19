@@ -79,12 +79,15 @@ struct IslandView: View {
                 .allowsHitTesting(false)
         }
         .overlay(alignment: .topTrailing) {
-            ActivityBubble(controller: controller)
-                .scaleEffect(parted ? 1 : 0.6)
-                .opacity(parted ? 1 : 0)
-                .offset(x: parted ? offset : 0)
-                .allowsHitTesting(parted)
-                .accessibilityHidden(!parted)
+            if controller.compactActivities.bubble != nil {
+                ActivityBubble(controller: controller)
+                    .scaleEffect(parted ? 1 : 0.6)
+                    .opacity(parted ? 1 : 0)
+                    .offset(x: parted ? offset : 0)
+                    .allowsHitTesting(parted)
+                    .accessibilityHidden(!parted)
+                    .transition(.offset(x: -offset).combined(with: .scale(scale: 0.6)).combined(with: .opacity))
+            }
         }
         .opacity(layout.hasHardwareNotch ? 1 : controller.surfaceReveal)
         .foregroundStyle(.white).preferredColorScheme(.dark)

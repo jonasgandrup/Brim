@@ -366,10 +366,16 @@ final class NotchController {
         localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: mouseEvents.union([.mouseMoved, .scrollWheel])) { [weak self] event in
             let used = MainActor.assumeIsolated { () -> Bool in
                 guard let self else { return false }
+                // The edge sensor reports entry and the panel reports movement. Other
+                // windows only need to track a pointer already interacting with us.
+                let onPanel = self.panel != nil && event.window === self.panel
+                if event.type == .mouseMoved {
+                    if onPanel && self.pointer.edge != nil { return false }
+                    if !onPanel && !self.tracksPointerContinuously { return false }
+                }
+                if event.type == .scrollWheel && !onPanel { return false }
                 let location = event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
                 if event.type == .scrollWheel, self.handleScroll(event, at: location) { return true }
-                // The panel's tracking area already delivers this movement in screen coordinates.
-                if event.type == .mouseMoved, let panel = self.panel, event.window === panel, self.pointer.edge != nil { return false }
                 self.trackMouseEvent(event)
                 if event.type == .leftMouseDown || event.type == .rightMouseDown, self.clickDismisses(at: location) { self.setExpanded(false) }
                 return false
@@ -431,20 +437,19 @@ final class NotchController {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 if event.type == .leftMouseDown || event.type == .rightMouseDown {
-                    if self.clickDismisses(at: NSEvent.mouseLocation) { self.setExpanded(false) }
-                    if !self.shows(.files) && !self.containsPointer(NSEvent.mouseLocation) { return }
+                    if self.expanded && self.clickDismisses(at: NSEvent.mouseLocation) { self.setExpanded(false) }
                 }
                 self.trackMouseEvent(event)
             }
         }
     }
 
+    var tracksPointerContinuously: Bool { pointerInside || expanded || wingsAside }
+
     func updateInteraction(scheduleHover: Bool = true, at location: CGPoint? = nil) {
         let point = location ?? previewPointer ?? NSEvent.mouseLocation
         let interactive = availability == .ready
         let listening = interactive && panel != nil && !observers.isEmpty
-        monitorMouse(listening ? Self.mouseEvents(files: shows(.files), expanded: expanded,
-                     bareNotch: presentation == .hidden && idleHoverAllowed) : [])
         // Clearance can hide or restore the wings. Resolve hit geometry only after that change.
         lazy var current = self.compactActivities
         let eligible = interactive && !expanded && !fileDragActive && (wingsAside || resolvePresentation(current) == .compact)
@@ -452,6 +457,8 @@ final class NotchController {
         pointer.updateClearance(at: point, layout: layout, displayFrame: displayFrame,
                                 eligible: eligible, hasBubble: eligible && hasBubble, readItems: menuBarItemsReader)
         let mode = resolvePresentation(current)
+        monitorMouse(listening ? Self.mouseEvents(files: shows(.files), expanded: expanded,
+                     bareNotch: mode == .hidden && idleHoverAllowed) : [])
         if mode != .hidden { mountIslandIfNeeded() }
         windowHost.update(mode, hideImmediately: availability.hideImmediately)
         guard let panel else { pointer.reset(); desktopMotion.setWanted(false); return }
@@ -470,7 +477,7 @@ final class NotchController {
         // A pointer found gone here has still left: the island closes as it would for the mouse event that's queued,
         // which will then find nothing changed.
         else if pointerInside != inside { if inside { pointerInside = true } else { hover(false) } }
-        pointer.track(region?.sensorFrame, below: panel, continuous: interactive && (pointerInside || expanded || wingsAside))
+        pointer.track(region?.sensorFrame, below: panel, continuous: interactive && tracksPointerContinuously)
         // Only an island on screen has anything to tuck away when the desktop slides.
         desktopMotion.setWanted(!availability.hideImmediately && (mode != .hidden || transitioning))
     }
@@ -535,6 +542,14 @@ final class NotchController {
         windowHost.attach(to: screen) { [weak self] in self?.keys.stop() }
         updateInteraction(scheduleHover: false)
     }
+    /// Once the user opens a Brim window, the SwiftUI runtime is warm. Prepare
+    /// the closed surface for preview or expansion without ordering it onscreen,
+    /// starting gesture monitoring, or mounting any pane and its live timers.
+    func prepareIslandSurface() {
+        guard availability == .ready, panel != nil else { return }
+        mountIslandIfNeeded()
+    }
+
     private func mountIslandIfNeeded() {
         guard !windowHost.hasContent, let preferences, let status, let media else { return }
         windowHost.mount(edge: pointer.edge) {

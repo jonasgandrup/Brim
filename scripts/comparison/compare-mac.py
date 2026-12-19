@@ -10,7 +10,7 @@ import tempfile
 import time
 
 BASE = "520da36d77314f7af36b2d936f19062835c8f564"
-PREVIOUS = "44ae77af2fbb51c2f2c4ca93e9aed1c8a7a96b83"
+PREVIOUS = "fa0d51ae8d44a0190d8c607c2c191233e3bc0274"
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 
@@ -102,16 +102,18 @@ def resident_memory(pid):
     return parent / 1024, children / 1024
 
 
-def background(executable, startup_only=False):
+def background(executable, mode="idle"):
     command = [executable, "--smoke-test", "--measure-background"]
-    if startup_only:
-        command.append("--startup-only")
+    if mode != "idle":
+        command.append("--" + mode)
     row = {}
     start = time.perf_counter()
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as proc:
         for line in proc.stdout:
             if line.strip() == "BACKGROUND_READY":
                 row["background_ready_ms"] = (time.perf_counter() - start) * 1000
+            elif line.startswith("ISLAND_FIRST "):
+                row["island_first_ms"] = float(line.split()[1])
             elif line.startswith("IDLE "):
                 _, phase, cpu, seconds = line.split()
                 row[phase + "_cpu_pct"] = float(cpu) * 100 / float(seconds)
@@ -125,7 +127,8 @@ def background(executable, startup_only=False):
                 row["reopen_settings_ms"] = float(reopen)
                 row["later_settings_ms"] = float(cold)
                 row["expand_ms"] = float(expand)
-        if proc.wait() or "background_ready_ms" not in row or len(row) != (1 if startup_only else 17):
+        expected = {"startup-only": 1, "island-first": 2, "idle": 17}[mode]
+        if proc.wait() or "background_ready_ms" not in row or len(row) != expected:
             raise RuntimeError(f"Incomplete background run of {executable}")
     return row
 
@@ -137,8 +140,13 @@ def compare_background(apps):
     # than starts separated by the long idle intervals.
     for group, order in enumerate(permutations(apps), 1):
         for label in order:
-            row = background(apps[label], startup_only=True)
+            row = background(apps[label], "startup-only")
             print("BRIM_START_RUN", group, label, json.dumps(row), flush=True)
+    # Separate launches keep the Settings and idle measurements unchanged.
+    for group, order in enumerate(permutations(apps), 1):
+        for label in order:
+            row = background(apps[label], "island-first")
+            print("BRIM_ISLAND_RUN", group, label, json.dumps(row), flush=True)
     # Rotate first position equally. All builds exercise both quick and delayed reopening.
     for index in range(len(labels)):
         for label in labels[index:] + labels[:index]:

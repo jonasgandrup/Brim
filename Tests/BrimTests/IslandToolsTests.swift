@@ -242,6 +242,20 @@ private func runBrimCommand(_ arguments: [String], brimRunning: Bool = true) thr
     #expect(!press(switcher, down, down: false))
 }
 
+@Test @MainActor func aCancelledIslandPresentationSkipsDeviceDiscovery() async {
+    let motion = DesktopMotionMonitor()
+    motion.start { _ in }
+    motion.setWanted(true)
+    #expect(!motion.listening)
+    motion.setWanted(false)
+    await Task.yield()
+    #expect(!motion.listening)
+    motion.setWanted(true)
+    motion.stop()
+    await Task.yield()
+    #expect(!motion.listening)
+}
+
 @Test @MainActor func theTrackpadIsLeftAloneUntilTheIslandWantsIt() {
     let motion = DesktopMotionMonitor()
     motion.start { _ in }

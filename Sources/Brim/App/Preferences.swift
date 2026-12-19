@@ -214,7 +214,14 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         }
     }
     /// The welcome page is reached on first launch or from General, not from the sidebar.
-    static var sidebar: [SettingsPage] { allCases.filter { $0 != .welcome } }
+    static let sidebar: [SettingsPage] = allCases.filter { $0 != .welcome }
+    func adjacent(forward: Bool) -> Self? {
+        guard let index = Self.sidebar.firstIndex(of: self) else { return nil }
+        let next = index + (forward ? 1 : -1)
+        return Self.sidebar.indices.contains(next) ? Self.sidebar[next] : nil
+    }
+    var showsLogin: Bool { self == .general || self == .welcome }
+    var showsPermissions: Bool { self == .permissions || self == .labs }
     var symbol: String {
         switch self {
         case .welcome: "waveform"

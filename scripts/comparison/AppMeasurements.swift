@@ -50,6 +50,14 @@ import AppKit
             try await Task.sleep(for: .milliseconds(500))
             return
         }
+        if CommandLine.arguments.contains("--island-first") {
+            try await Task.sleep(for: .milliseconds(500))
+            precondition(model.settingsWindow == nil && !model.notch.expanded)
+            let elapsed = expandIsland(model)
+            model.notch.panel?.displayIfNeeded()
+            signal("ISLAND_FIRST \(elapsed)")
+            return
+        }
         try await idle("background", model: model, settle: .seconds(4))
         try await idle("settled", model: model, settle: .zero)
         let first = showSettings(model)
@@ -62,12 +70,17 @@ import AppKit
         let later = showSettings(model)
         model.settingsWindow?.close()
         try await Task.sleep(for: .milliseconds(500))
+        let expand = expandIsland(model)
+        signal("INTERACTIONS \(first) \(reopen) \(later) \(expand)")
+    }
+
+    private static func expandIsland(_ model: BrimAppModel) -> Double {
         let start = DispatchTime.now().uptimeNanoseconds
         model.notch.setExpanded(true)
         model.notch.panel?.contentView?.layoutSubtreeIfNeeded()
         let expand = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
         precondition(model.notch.expanded && model.notch.panel?.isVisible == true)
-        signal("INTERACTIONS \(first) \(reopen) \(later) \(expand)")
+        return expand
     }
 
     private static func showSettings(_ model: BrimAppModel) -> Double {

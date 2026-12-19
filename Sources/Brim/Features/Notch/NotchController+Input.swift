@@ -15,7 +15,13 @@ extension NotchController {
             // a plain click costs nothing more, and with Files off, nothing at all.
             if shows(.files) { dragStartChangeCount = NSPasteboard(name: .drag).changeCount }
             // With nothing on screen the panel lets clicks through, so a click on the bare notch is noticed here.
-            if presentation == .hidden, containsPointer(NSEvent.mouseLocation) { openInContext() }
+            let point = NSEvent.mouseLocation
+            if !tracksPointerContinuously && !fileDragActive && !dropTargeted {
+                // A normal click elsewhere needs only the drag baseline above.
+                guard let displayFrame,
+                      IslandPointerRegion(layout: layout, screen: displayFrame, presentation: .hidden).contains(point) else { return }
+            }
+            if presentation == .hidden, containsPointer(point) { openInContext(); return }
         // Only a shelf can take a file: with Files off, a drag in another app costs nothing.
         case .leftMouseDragged:
             guard shows(.files) else { return }
@@ -23,7 +29,10 @@ extension NotchController {
             // The common-mode timer follows the drag, even inside another app's tracking loop.
             return
         case .leftMouseUp:
-            if dragPollTimer != nil || fileDragActive || dropTargeted { endFileDrag() }
+            if dragPollTimer != nil || fileDragActive || dropTargeted { endFileDrag(); return }
+            if !tracksPointerContinuously { return }
+        case .rightMouseDown:
+            if !tracksPointerContinuously { return }
         default: break
         }
         updateInteraction()
