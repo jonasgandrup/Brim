@@ -12,6 +12,7 @@ on:
         options:
           - historical
           - main
+          - trace
           - skip
           - startup-only
           - suite
@@ -60,7 +61,7 @@ jobs:
       - name: Alternate original and optimized release apps
         run: python3 scripts/comparison/compare-mac.py
   performance-regression:
-    if: github.event_name == 'workflow_dispatch' && inputs.comparison != 'skip'
+    if: github.event_name == 'workflow_dispatch' && inputs.comparison != 'skip' && inputs.comparison != 'trace'
     runs-on: macos-latest
     timeout-minutes: 25
     steps:
@@ -84,3 +85,10 @@ jobs:
         with:
           name: performance-samples
           path: dist/performance.json
+
+  trace:
+    if: github.event_name == 'workflow_dispatch' && inputs.comparison == 'trace'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/comparison/trace.py
