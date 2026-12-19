@@ -11,6 +11,8 @@ required.update(["file-shelf-items.png", "file-shelf-empty.png", "island-expande
 rendered = set(report["rendered"])
 print(f"{len(rendered)} distinct previews on {report['screens']} display(s), {report['notchedScreens']} notched")
 errors = sorted(required - rendered)
+if not report["menuBarIconVisible"] or len(report["menuEntries"]) < 5:
+    errors.append("status menu unavailable")
 for name in sorted(rendered):
     with (directory / name).open("rb") as image:
         header = image.read(24)

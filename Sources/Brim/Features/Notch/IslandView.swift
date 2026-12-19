@@ -7,9 +7,9 @@ struct IslandView: View {
     let media: MediaService
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var layout: IslandLayout { controller.layout }
-    private var radius: CGFloat { controller.presentation == .hidden ? 9 : (controller.expanded ? 34 : layout.compactSize.height / 2) }
-    private var surface: UnevenRoundedRectangle {
-        UnevenRoundedRectangle(
+    private func surface(for mode: IslandPresentation, layout: IslandLayout) -> UnevenRoundedRectangle {
+        let radius: CGFloat = mode == .hidden ? 9 : (mode == .expanded ? 34 : layout.compactSize.height / 2)
+        return UnevenRoundedRectangle(
             topLeadingRadius: layout.hasHardwareNotch ? 0 : radius,
             bottomLeadingRadius: radius,
             bottomTrailingRadius: radius,
@@ -26,23 +26,30 @@ struct IslandView: View {
             preferences.mediaEnabled && media.source != nil
     }
     /// Retracting into the camera stays exact: a bounce there would show the hardware cutout.
-    private var surfaceAnimation: Animation {
-        switch controller.presentation {
+    private func surfaceAnimation(for mode: IslandPresentation) -> Animation {
+        switch mode {
         case .expanded: controller.quickOpen ? .spring(duration: 0.34, bounce: 0.12) : IslandStyle.open
         case .compact: IslandStyle.settle
         case .hidden: .smooth(duration: 0.22)
         }
     }
     var body: some View {
-        let base = layout.surfaceSize(for: controller.presentation, reveal: controller.surfaceReveal, expansion: controller.expansion)
+        // A single render pass uses one presentation and one shape for the
+        // background, clip and hit target. Activity state can be expensive to read.
+        let layout = controller.layout
+        let mode = controller.presentation
+        let surface = self.surface(for: mode, layout: layout)
+        let expansion = controller.expansion
+        let base = layout.surfaceSize(for: mode, reveal: controller.surfaceReveal, expansion: expansion)
         let notice = controller.showsNotice
-        let paneWidth = layout.size(for: controller.expansion).width
-        let swell = controller.hoverSwell && !reduceMotion
+        let paneWidth = layout.size(for: expansion).width
+        let swell = mode == .compact && controller.pointerInside && !reduceMotion
+        let parted = mode == .compact && controller.hud == nil && controller.compactActivities.bubble != nil
         let size = CGSize(width: base.width + (swell ? 8 : 0), height: base.height + (swell ? 2 : 0))
         // Keep the detached circle stationary as the main surface swells under the pointer.
         let offset = layout.bubbleOffset - (swell ? 4 : 0)
         CompactIsland(controller: controller, media: media)
-            .opacity(controller.presentation == .hidden ? 0 : controller.surfaceReveal)
+            .opacity(mode == .hidden ? 0 : controller.surfaceReveal)
             .frame(width: size.width, height: layout.headerHeight)
             .frame(width: size.width, height: size.height, alignment: .top)
             .overlay(alignment: .top) {
@@ -60,19 +67,18 @@ struct IslandView: View {
                     .allowsHitTesting(controller.expanded)
                     .accessibilityHidden(!controller.expanded)
             }
-            .overlay(alignment: .topLeading) { playerArtwork(width: size.width) }
+            .overlay(alignment: .topLeading) { playerArtwork(width: size.width, mode: mode) }
         .background { IslandGlass(shape: surface) }
         .clipShape(surface)
         // The island's own shape takes clicks; set before the activity bubble, which sits outside it and has its own.
         .contentShape(surface)
         .background(alignment: .topTrailing) {
             // Behind the island, so what shows is the droplet pulling away and never anything over the activity.
-            ActivitySplit(progress: controller.showsActivityBubble ? 1 : 0, side: layout.compactSize.height, gap: IslandLayout.bubbleGap)
+            ActivitySplit(progress: parted ? 1 : 0, side: layout.compactSize.height, gap: IslandLayout.bubbleGap)
                 .offset(x: offset)
                 .allowsHitTesting(false)
         }
         .overlay(alignment: .topTrailing) {
-            let parted = controller.showsActivityBubble
             ActivityBubble(controller: controller)
                 .scaleEffect(parted ? 1 : 0.6)
                 .opacity(parted ? 1 : 0)
@@ -82,28 +88,28 @@ struct IslandView: View {
         }
         .opacity(layout.hasHardwareNotch ? 1 : controller.surfaceReveal)
         .foregroundStyle(.white).preferredColorScheme(.dark)
-        .opacity(!layout.hasHardwareNotch && controller.presentation == .hidden ? 0 : 1)
-        .animation(reduceMotion || controller.surfaceAnimationsSuppressed ? nil : surfaceAnimation, value: controller.presentation)
+        .opacity(!layout.hasHardwareNotch && mode == .hidden ? 0 : 1)
+        .animation(reduceMotion || controller.surfaceAnimationsSuppressed ? nil : surfaceAnimation(for: mode), value: mode)
         .animation(reduceMotion ? nil : .smooth(duration: 0.28, extraBounce: 0.04), value: controller.feedback?.noticeWidth)
         .animation(reduceMotion || !controller.expanded ? nil : IslandStyle.resize, value: controller.paneHeight)
         .animation(reduceMotion || !controller.expanded ? nil : IslandStyle.resize, value: controller.singleJob)
         .animation(reduceMotion ? nil : IslandStyle.quick, value: controller.hud)
-        .animation(reduceMotion ? nil : IslandStyle.quick, value: controller.hoverSwell)
-        .animation(reduceMotion ? nil : IslandStyle.part, value: controller.showsActivityBubble)
+        .animation(reduceMotion ? nil : IslandStyle.quick, value: swell)
+        .animation(reduceMotion ? nil : IslandStyle.part, value: parted)
         .transaction { transaction in
             if reduceMotion || controller.surfaceAnimationsSuppressed { transaction.disablesAnimations = true; transaction.animation = nil }
         }
         .onDrop(of: [.fileURL, .url, .plainText, .image], delegate: ShelfDropDelegate(controller: controller, width: size.width))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .accessibilityHidden(controller.presentation == .hidden)
+        .accessibilityHidden(mode == .hidden)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Brim island")
         .accessibilityAction(named: controller.expanded ? "Collapse" : "Expand") { controller.setExpanded(!controller.expanded) }
     }
 
-    @ViewBuilder private func playerArtwork(width: CGFloat) -> some View {
+    @ViewBuilder private func playerArtwork(width: CGFloat, mode: IslandPresentation) -> some View {
         let open = expandedShowsArtwork
-        let compact = !controller.expanded && compactShowsArtwork && controller.presentation == .compact
+        let compact = mode == .compact && compactShowsArtwork
         if open || compact {
             let geometry = PlayerGeometry(layout: layout, width: width, expanded: open, tabs: controller.visibleTabs.count > 1)
             let opacity = open ? controller.paneOpacity : controller.surfaceReveal
@@ -124,10 +130,13 @@ struct IslandView: View {
 
     private var expandedPane: some View {
         VStack(spacing: IslandLayout.tabGap) {
-            if controller.feedback == nil && controller.visibleTabs.count > 1 {
-                IslandTabBar(selection: $controller.selectedTab,
-                             tabs: IslandTabBar.items(for: controller.visibleTabs, downloads: preferences.liveTransfers || controller.transfers.hasRunning))
-                    .modifier(IslandReveal(progress: controller.expanded ? 1 : 0, start: 0.88))
+            if controller.paneMounted && controller.feedback == nil {
+                let tabs = controller.visibleTabs
+                if tabs.count > 1 {
+                    IslandTabBar(selection: $controller.selectedTab,
+                                 tabs: IslandTabBar.items(for: tabs, downloads: preferences.liveTransfers || controller.transfers.hasRunning))
+                        .modifier(IslandReveal(progress: controller.expanded ? 1 : 0, start: 0.88))
+                }
             }
             if let feedback = controller.feedback { feedbackContent(feedback) }
             else if controller.dropTargeted && controller.dropIsFiles && controller.airDropAvailable {

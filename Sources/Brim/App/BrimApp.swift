@@ -124,10 +124,11 @@ final class BrimAppModel {
         preferences.applyAppearance()
         permissions.refresh()
         if preferences.notchEnabled {
-            status.start(); notch.start(preferences: preferences, status: status, media: media, onOpenSettings: { [weak self] in self?.openSettings(page: .notch) })
+            status.start(watchAudio: preferences.systemChanges)
+            notch.start(preferences: preferences, status: status, media: media, onOpenSettings: { [weak self] in self?.openSettings(page: .notch) })
         } else {
             notch.turnOff()
-            if preferences.menuBarStatus == .battery { status.start() } else { status.stop() }
+            if preferences.menuBarStatus == .battery { status.start(watchAudio: false) } else { status.stop() }
         }
         media.playerAccess = preferences.playerAccess
         if preferences.notchEnabled && preferences.mediaEnabled { media.start() } else { media.stop() }
@@ -174,7 +175,11 @@ final class BrimAppModel {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 690), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
             window.title = String(localized: "Brim Settings"); window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
             window.minSize = NSSize(width: 820, height: 600); window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: SettingsView(model: self))
+            // AppKit already owns the saved frame and minimum size. Avoid
+            // measuring every form for intrinsic, minimum and maximum sizes.
+            let hosting = NSHostingView(rootView: SettingsView(model: self))
+            hosting.sizingOptions = []
+            window.contentView = hosting
             let frameName = AppEnvironment.isSmokeTest ? "BrimSmokeSettings" : "SenseSettings"
             // Where it was left; centred only the first time.
             window.setFrameAutosaveName(frameName); if !window.setFrameUsingName(frameName) { window.center() }

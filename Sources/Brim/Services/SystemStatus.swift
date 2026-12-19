@@ -24,15 +24,23 @@ struct AudioOutput: Identifiable, Equatable, Sendable {
     }
 }
 
+/// The first device after starting or reconnecting establishes a baseline.
+struct AudioOutputChanges {
+    private var current = AudioDeviceID(0)
+
+    mutating func changed(to device: AudioDeviceID) -> Bool {
+        defer { current = device }
+        return current != 0 && device != 0 && current != device
+    }
+}
+
 @MainActor @Observable
 final class SystemStatus {
     private(set) var battery: Int?
     /// On a charger, which isn't the same as charging: macOS can hold the charge (Optimized Charging, a limit, full).
     private(set) var externalPower = false
     private(set) var details = BatteryDetails()
-    /// Every device that can play sound, to name the one sound moves to.
-    private(set) var outputs: [AudioOutput] = []
-    private(set) var outputID = AudioDeviceID(0)
+    @ObservationIgnored private var outputChanges = AudioOutputChanges()
     @ObservationIgnored var onPowerSample: (PowerSample) -> Void = { _ in }
     /// The system's sound output moved to another device (AirPlay, headphones, a display), not at startup.
     @ObservationIgnored var onOutputChange: (AudioOutput) -> Void = { _ in }
@@ -45,10 +53,12 @@ final class SystemStatus {
     private var lowPowerObserver: NSObjectProtocol?
     /// macOS says when the battery, the charger or Low Power Mode changes, so nothing is read in between. Only if
     /// the power notifications aren't available is the battery checked every 15 seconds instead.
-    func start() {
+    func start(watchAudio: Bool) {
+        // Preferences can change while power monitoring stays active.
+        if watchAudio { watchDefaultDevice() } else { unwatchDefaultDevice() }
         guard !started else { return }
         started = true
-        refresh(); watchDefaultDevice()
+        refresh()
         if let source = IOPSNotificationCreateRunLoopSource({ context in
             guard let context else { return }
             MainActor.assumeIsolated { Unmanaged<SystemStatus>.fromOpaque(context).takeUnretainedValue().refresh() }
@@ -107,50 +117,42 @@ final class SystemStatus {
     /// Which device plays sound now. When it moves to another (AirPlay, headphones, a display), the island says so.
     private func refreshOutput() {
         var device = AudioDeviceID(0)
-        guard read(AudioObjectID(kAudioObjectSystemObject), address(kAudioHardwarePropertyDefaultOutputDevice), as: &device), device != 0 else {
-            outputID = 0; return
-        }
-        guard outputID != device else { return }
-        let previous = outputID
-        outputID = device
-        if previous != 0, let output = outputs.first(where: { $0.id == device }) { onOutputChange(output) }
+        guard deviceListener != nil else { return }
+        _ = read(AudioObjectID(kAudioObjectSystemObject), address(kAudioHardwarePropertyDefaultOutputDevice), as: &device)
+        guard outputChanges.changed(to: device), let output = describeOutput(device) else { return }
+        onOutputChange(output)
     }
-    private func refreshOutputs() {
-        let system = AudioObjectID(kAudioObjectSystemObject)
-        var list = address(kAudioHardwarePropertyDevices)
-        var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(system, &list, 0, nil, &size) == noErr, size > 0 else { if !outputs.isEmpty { outputs = [] }; return }
-        var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
-        guard AudioObjectGetPropertyData(system, &list, 0, nil, &size, &ids) == noErr else { return }
-        let next: [AudioOutput] = ids.compactMap { device in
-            var streams = address(kAudioDevicePropertyStreams, scope: kAudioDevicePropertyScopeOutput)
-            var streamSize: UInt32 = 0
-            guard AudioObjectGetPropertyDataSize(device, &streams, 0, nil, &streamSize) == noErr, streamSize > 0 else { return nil }
-            var hidden: UInt32 = 0
-            if read(device, address(kAudioDevicePropertyIsHidden), as: &hidden), hidden != 0 { return nil }
-            var name: Unmanaged<CFString>?
-            var nameAddress = address(kAudioObjectPropertyName)
-            var nameSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-            guard AudioObjectGetPropertyData(device, &nameAddress, 0, nil, &nameSize, &name) == noErr,
-                  let title = name?.takeRetainedValue() as String?, !title.isEmpty else { return nil }
-            var transport: UInt32 = 0
-            _ = read(device, address(kAudioDevicePropertyTransportType), as: &transport)
-            return AudioOutput(id: device, name: title, transport: transport)
-        }
-        if next != outputs { outputs = next }
+
+    /// The island only names a newly selected output. Query that device once
+    /// instead of enumerating every connected device on launch or hot-plug.
+    private func describeOutput(_ device: AudioDeviceID) -> AudioOutput? {
+        var streams = address(kAudioDevicePropertyStreams, scope: kAudioDevicePropertyScopeOutput)
+        var streamSize: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(device, &streams, 0, nil, &streamSize) == noErr, streamSize > 0 else { return nil }
+        var hidden: UInt32 = 0
+        if read(device, address(kAudioDevicePropertyIsHidden), as: &hidden), hidden != 0 { return nil }
+        var name: Unmanaged<CFString>?
+        var nameAddress = address(kAudioObjectPropertyName)
+        var nameSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(device, &nameAddress, 0, nil, &nameSize, &name) == noErr,
+              let title = name?.takeRetainedValue() as String?, !title.isEmpty else { return nil }
+        var transport: UInt32 = 0
+        _ = read(device, address(kAudioDevicePropertyTransportType), as: &transport)
+        return AudioOutput(id: device, name: title, transport: transport)
     }
+
     private var deviceListener: AudioObjectPropertyListenerBlock?
     private func watchDefaultDevice() {
         guard deviceListener == nil else { return }
         let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            Task { @MainActor in self?.refreshOutputs(); self?.refreshOutput() }
+            Task { @MainActor in self?.refreshOutput() }
         }
         deviceListener = listener
         var a = address(kAudioHardwarePropertyDefaultOutputDevice)
         AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &a, .main, listener)
         var devices = address(kAudioHardwarePropertyDevices)
         AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &devices, .main, listener)
-        refreshOutputs(); refreshOutput()
+        refreshOutput()
     }
     private func unwatchDefaultDevice() {
         guard let listener = deviceListener else { return }
@@ -159,5 +161,6 @@ final class SystemStatus {
         var devices = address(kAudioHardwarePropertyDevices)
         AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &devices, .main, listener)
         deviceListener = nil
+        outputChanges = AudioOutputChanges()
     }
 }

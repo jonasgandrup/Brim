@@ -700,6 +700,17 @@ import Observation
     #expect(IslandTabBar.items(for: [.music, .transfers]).map(\.tab).last == .transfers)
 }
 
+@Test func audioChangesOnlyDescribeTransitionsBetweenKnownOutputs() {
+    var changes = AudioOutputChanges()
+    #expect(!changes.changed(to: 0))
+    #expect(!changes.changed(to: 7))
+    #expect(!changes.changed(to: 7))
+    #expect(changes.changed(to: 14))
+    #expect(!changes.changed(to: 0))
+    #expect(!changes.changed(to: 9))
+    #expect(changes.changed(to: 7))
+}
+
 @Test func soundOutputsUseTheirDeviceSymbol() {
     #expect(AudioOutput(id: 1, name: "AirPods Pro", transport: kAudioDeviceTransportTypeBluetooth).symbol == "airpods.pro")
     #expect(AudioOutput(id: 2, name: "MacBook Pro Speakers", transport: kAudioDeviceTransportTypeBuiltIn).symbol == "laptopcomputer")
