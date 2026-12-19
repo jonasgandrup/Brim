@@ -1,13 +1,16 @@
 import Foundation
+import os
 import IOKit
 import IOKit.hid
 
 /// Uses public IOKit calls with the community-documented Apple hinge report format.
 /// Only the dedicated hinge device is opened; no keyboard, pointer or other sensor is accessed.
 actor LidAngleReader {
-    private var device: IOHIDDevice?
+    // A cancelled timer may still be completing an IOKit read. Serialize it
+    // with foreground reads and close, without passing a HID handle between tasks.
+    private let handle = OSAllocatedUnfairLock(uncheckedState: Optional<IOHIDDevice>.none)
     func open() -> String? {
-        if device != nil { return nil }
+        if handle.withLockUnchecked({ $0 != nil }) { return nil }
         guard let matching = IOServiceMatching("IOHIDDevice") else { return String(localized: "Hinge sensor unavailable.") }
         var iterator: io_iterator_t = 0
         guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS else { return String(localized: "Could not inspect hinge hardware.") }
@@ -22,47 +25,80 @@ actor LidAngleReader {
                   let candidate = IOHIDDeviceCreate(kCFAllocatorDefault, service) else { continue }
             let result = IOHIDDeviceOpen(candidate, IOOptionBits(kIOHIDOptionsTypeNone))
             guard result == kIOReturnSuccess else { return String(localized: "Hinge sensor access unavailable (\(result)).") }
-            device = candidate
+            handle.withLockUnchecked { $0 = candidate }
             return nil
         }
         return String(localized: "This Mac does not expose a compatible continuous hinge-angle sensor.")
     }
     func read() -> Double? {
+        handle.withLockUnchecked { Self.sample($0) }
+    }
+    private static func sample(_ device: IOHIDDevice?) -> Double? {
         guard let device else { return nil }
-        var bytes = [UInt8](repeating: 0, count: 8)
-        var length = bytes.count
-        guard IOHIDDeviceGetReport(device, kIOHIDReportTypeFeature, 1, &bytes, &length) == kIOReturnSuccess else { return nil }
-        return HingeMotion.decode(Array(bytes.prefix(length)))
+        // The report is at most eight bytes. Decode in place at both
+        // sampling rates without allocating arrays on every sensor read.
+        return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 8) { bytes in
+            var length = bytes.count
+            guard let base = bytes.baseAddress,
+                  IOHIDDeviceGetReport(device, kIOHIDReportTypeFeature, 1, base, &length) == kIOReturnSuccess,
+                  (3...bytes.count).contains(length) else { return nil }
+            return HingeMotion.decode(id: bytes[0], low: bytes[1], high: bytes[2])
+        }
     }
 
     /// Keep the usual 125 ms detection interval. A steady hinge needs no UI
     /// work between the once-per-second permission and accessibility checks.
     func waitForMovement(from angle: Double) async -> Double? {
-        await HingeMotion.waitForMovement(from: angle) { self.read() }
+        await HingeMotion.waitForMovement(from: angle) { [handle] in
+            handle.withLockUnchecked { Self.sample($0) }
+        }
     }
 
     func close() {
-        if let device { IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone)) }
-        device = nil
+        handle.withLockUnchecked { device in
+            if let device { IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone)) }
+            device = nil
+        }
     }
 }
 
 struct HingeMotion {
     static let restingInterval = Duration.milliseconds(125)
 
+    /// One dispatch timer handles a quiet batch on a serial queue. Only a
+    /// movement, an error or the one-second health check resumes Swift tasks.
+    private static let sampling = DispatchQueue(label: "Brim.Hinge.rest", qos: .utility)
     static func waitForMovement(from angle: Double, interval: Duration = restingInterval,
-                                isolation: isolated (any Actor)? = #isolation, read: () -> Double?) async -> Double? {
-        for _ in 0..<8 {
-            do { try await Task.sleep(for: interval) } catch { return nil }
-            guard !Task.isCancelled, let sample = read() else { return nil }
-            if sample != angle { return sample }
+                                read: @escaping @Sendable () -> Double?) async -> Double? {
+        guard !Task.isCancelled else { return nil }
+        let (samples, sink) = AsyncStream<Double>.makeStream()
+        let timer = DispatchSource.makeTimerSource(queue: sampling)
+        var remaining = 8
+        timer.setEventHandler {
+            guard remaining > 0 else { return }
+            remaining -= 1
+            let sample = read()
+            guard sample != angle || remaining == 0 else { return }
+            remaining = 0
+            if let sample { sink.yield(sample) }
+            sink.finish()
         }
-        return angle
+        let parts = interval.components
+        let ns = max(1, Int(parts.seconds * 1_000_000_000 + parts.attoseconds / 1_000_000_000))
+        timer.schedule(deadline: .now() + .nanoseconds(ns), repeating: .nanoseconds(ns), leeway: .milliseconds(2))
+        timer.resume()
+        defer { timer.cancel() }
+        for await sample in samples { return sample }
+        return nil
     }
 
     static func decode(_ report: [UInt8]) -> Double? {
-        guard report.count >= 3, report[0] == 1 else { return nil }
-        let degrees = Int(report[1]) | (Int(report[2]) << 8)
+        guard report.count >= 3 else { return nil }
+        return decode(id: report[0], low: report[1], high: report[2])
+    }
+    static func decode(id: UInt8, low: UInt8, high: UInt8) -> Double? {
+        guard id == 1 else { return nil }
+        let degrees = Int(low) | (Int(high) << 8)
         guard (0...180).contains(degrees) else { return nil }
         return Double(degrees)
     }

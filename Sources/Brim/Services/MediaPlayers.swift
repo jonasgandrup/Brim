@@ -33,6 +33,27 @@ private typealias ReadClients = @convention(c) (UnsafeRawPointer, ClientsReply) 
 @MainActor enum MediaPlayerDiscovery {
     // Keep the image resident while asynchronous framework replies can be in flight.
     private static let framework = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY | RTLD_LOCAL)
+    private typealias Register = @convention(c) (UnsafeRawPointer) -> Void
+    private typealias Unregister = @convention(c) () -> Void
+
+    static func observeChanges(_ changed: @escaping @MainActor @Sendable () -> Void) -> [NSObjectProtocol]? {
+        guard let framework, let register = dlsym(framework, "MRMediaRemoteRegisterForNowPlayingNotifications"),
+              dlsym(framework, "MRMediaRemoteUnregisterForNowPlayingNotifications") != nil,
+              let queue = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_dispatch_main_q") else { return nil }
+        let tokens = SystemMediaBridge.notificationNames.map { name in
+            NotificationCenter.default.addObserver(forName: .init(name), object: nil, queue: .main) { _ in
+                Task { @MainActor in changed() }
+            }
+        }
+        unsafeBitCast(register, to: Register.self)(UnsafeRawPointer(queue))
+        return tokens
+    }
+
+    static func stopObservingChanges() {
+        guard let framework, let unregister = dlsym(framework, "MRMediaRemoteUnregisterForNowPlayingNotifications") else { return }
+        unsafeBitCast(unregister, to: Unregister.self)()
+    }
+
     /// Only resolve an explicitly pinned app. A running app is not by itself
     /// evidence of a playable session, so this never populates the picker.
     static func runningPin(_ pin: MediaPlayer) -> MediaPlayer? {

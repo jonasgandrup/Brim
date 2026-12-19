@@ -37,14 +37,13 @@ struct IslandView: View {
         // A single render pass uses one presentation and one shape for the
         // background, clip and hit target. Activity state can be expensive to read.
         let layout = controller.layout
-        let mode = controller.presentation
+        let activities = controller.compactActivities
+        let mode = controller.resolvePresentation(activities)
         let surface = self.surface(for: mode, layout: layout)
         let expansion = controller.expansion
         let base = layout.surfaceSize(for: mode, reveal: controller.surfaceReveal, expansion: expansion)
-        let notice = controller.showsNotice
-        let paneWidth = layout.size(for: expansion).width
         let swell = mode == .compact && controller.pointerInside && !reduceMotion
-        let parted = mode == .compact && controller.hud == nil && controller.compactActivities.bubble != nil
+        let parted = mode == .compact && controller.hud == nil && activities.bubble != nil
         let size = CGSize(width: base.width + (swell ? 8 : 0), height: base.height + (swell ? 2 : 0))
         // Keep the detached circle stationary as the main surface swells under the pointer.
         let offset = layout.bubbleOffset - (swell ? 4 : 0)
@@ -53,19 +52,22 @@ struct IslandView: View {
             .frame(width: size.width, height: layout.headerHeight)
             .frame(width: size.width, height: size.height, alignment: .top)
             .overlay(alignment: .top) {
-                // An overlay keeps expanded content from changing the compact header's layout.
-                expandedPane
-                    .fixedSize(horizontal: false, vertical: !notice && controller.paneFitsContent)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                        if !controller.showsNotice { controller.receivePaneHeight(height) }
-                    }
-                    .frame(width: paneWidth - 2 * IslandLayout.paneInset,
-                           height: notice ? IslandLayout.noticeContentHeight : IslandLayout.paneMaxHeight, alignment: .top)
-                    .padding(.top, layout.headerHeight + IslandLayout.paneTopGap)
-                    .modifier(IslandReveal(progress: controller.expanded ? 1 : 0, start: 0.58))
-                    .offset(y: controller.expanded || reduceMotion ? 0 : -5)
-                    .allowsHitTesting(controller.expanded)
-                    .accessibilityHidden(!controller.expanded)
+                if controller.paneMounted || controller.feedback != nil || controller.dropTargeted {
+                    let notice = controller.showsNotice
+                    let paneWidth = layout.size(for: expansion).width
+                    expandedPane
+                        .fixedSize(horizontal: false, vertical: !notice && controller.paneFitsContent)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                            if !controller.showsNotice { controller.receivePaneHeight(height) }
+                        }
+                        .frame(width: paneWidth - 2 * IslandLayout.paneInset,
+                               height: notice ? IslandLayout.noticeContentHeight : IslandLayout.paneMaxHeight, alignment: .top)
+                        .padding(.top, layout.headerHeight + IslandLayout.paneTopGap)
+                        .modifier(IslandReveal(progress: controller.expanded ? 1 : 0, start: 0.58))
+                        .offset(y: controller.expanded || reduceMotion ? 0 : -5)
+                        .allowsHitTesting(controller.expanded)
+                        .accessibilityHidden(!controller.expanded)
+                }
             }
             .overlay(alignment: .topLeading) { playerArtwork(width: size.width, mode: mode) }
         .background { IslandGlass(shape: surface) }
@@ -79,7 +81,7 @@ struct IslandView: View {
                 .allowsHitTesting(false)
         }
         .overlay(alignment: .topTrailing) {
-            if controller.compactActivities.bubble != nil {
+            if activities.bubble != nil {
                 ActivityBubble(controller: controller)
                     .scaleEffect(parted ? 1 : 0.6)
                     .opacity(parted ? 1 : 0)
@@ -220,6 +222,9 @@ private struct IslandPaneContent: View {
                 // Nothing playing: a calm glance at the time, the next event and the battery instead of an empty player.
                 IslandOverview(status: status, calendar: controller.calendar, media: media, mediaEnabled: preferences.mediaEnabled,
                                connectMedia: { controller.connectMedia() }, allowPlayers: { controller.allowPlayerAccess() })
+                    .task {
+                        if preferences.mediaEnabled && controller.expanded { media.checkIdleSession() }
+                    }
             } else {
                 NowPlayingPane(media: media,
                                allowPlayerAccess: controller.allowPlayerAccess, openSettings: controller.openSettings)

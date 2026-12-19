@@ -46,6 +46,19 @@ extension NowPlayingHelper {
 }
 
 enum SystemMediaBridge {
+    static let notificationNames = [
+        "kMRMediaRemoteNowPlayingInfoDidChangeNotification",
+        "kMRMediaRemotePlayerNowPlayingInfoDidChangeNotification",
+        "kMRMediaRemoteNowPlayingApplicationDidChangeNotification",
+        "kMRMediaRemoteNowPlayingApplicationIsPlayingDidChangeNotification",
+        "kMRMediaRemoteNowPlayingApplicationPlaybackStateDidChangeNotification",
+        "kMRMediaRemotePlayerIsPlayingDidChangeNotification",
+        "_MRMediaRemotePlayerPlaybackStateDidChangeNotification",
+        "kMRMediaRemoteActivePlayerPathsDidChange",
+        "kMRMediaRemoteNowPlayingPlayerDidChange",
+        "kMRMediaRemoteActivePlayerDidChange"
+    ]
+
     static let bootstrap = #"""
     ObjC.import('Foundation');
     function scalar(object, key) {
@@ -296,16 +309,7 @@ enum SystemMediaBridge {
         // Keep per-player events for pinned and background players. The global events handle
         // changes of route or session. Ignore duplicate origin, queue and display-name events.
         for (const name of [
-            'kMRMediaRemoteNowPlayingInfoDidChangeNotification',
-            'kMRMediaRemotePlayerNowPlayingInfoDidChangeNotification',
-            'kMRMediaRemoteNowPlayingApplicationDidChangeNotification',
-            'kMRMediaRemoteNowPlayingApplicationIsPlayingDidChangeNotification',
-            'kMRMediaRemoteNowPlayingApplicationPlaybackStateDidChangeNotification',
-            'kMRMediaRemotePlayerIsPlayingDidChangeNotification',
-            '_MRMediaRemotePlayerPlaybackStateDidChangeNotification',
-            'kMRMediaRemoteActivePlayerPathsDidChange',
-            'kMRMediaRemoteNowPlayingPlayerDidChange',
-            'kMRMediaRemoteActivePlayerDidChange'
+            \#(notificationNames.map { "'\($0)'" }.joined(separator: ","))
         ]) center.addObserverSelectorNameObject(observer,'changed:',$(name),$());
         try {
             if (frameworkReady()) {

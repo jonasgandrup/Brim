@@ -52,7 +52,7 @@ final class MediaService {
     var timeline: MediaTimeline?
     var message: String?
     /// A read is under way. A change announced meanwhile is read the moment it's done.
-    private(set) var refreshing = false { didSet { if !refreshing { readWaitingChange() } } }
+    private(set) var refreshing = false { didSet { activityChanged() } }
     /// Music and Spotify over Apple Events, which makes macOS ask for Automation access. Off until someone agrees.
     var playerAccess = false {
         didSet {
@@ -194,7 +194,7 @@ final class MediaService {
     var holdingScrubber: Bool { scrubbing || scrubPosition != nil }
     private var identifier = ""
     private var playerPath = ""
-    private(set) var commandPending = false { didSet { if !commandPending { readWaitingChange() } } }
+    private(set) var commandPending = false { didSet { activityChanged() } }
     @ObservationIgnored var snapshotReader: @Sendable () async -> SystemMediaSnapshot? = { nil }
     @ObservationIgnored var playbackTransport: @Sendable (MediaPlaybackRequest, Bool) async -> MediaCommandResult = { request, system in
         system ? await SystemMediaBridge.send(request) : await PlayerAutomation.command(request)
@@ -251,9 +251,13 @@ final class MediaService {
     private(set) var systemAvailable = false
     private var systemTransport = false
     private var generation = 0
-    private var observers: [NSObjectProtocol] = []
     private var updateTask: Task<Void, Never>?
-    private var started = false
+    @ObservationIgnored private var monitor: MediaSessionMonitor?
+    private var started: Bool { monitor != nil }
+    private func activityChanged() {
+        monitor?.setBusy(refreshing || commandPending || pinnedPlayer != nil || source != nil)
+        readWaitingChange()
+    }
     @ObservationIgnored private var retriedChangingSession = false
     private var artworkTask: Task<Void, Never>?
     private var commandTask: Task<Void, Never>?
@@ -261,25 +265,14 @@ final class MediaService {
     @ObservationIgnored private var retriedMissingCover = false
     func start() {
         guard !started else { return }
-        started = true
         let session = generation
-        for name in ["com.apple.Music.playerInfo", "com.spotify.client.PlaybackStateChanged"] {
-            observers.append(DistributedNotificationCenter.default().addObserver(forName: .init(name), object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.announced(session, fallback: true) }
-            })
+        let monitor = MediaSessionMonitor()
+        self.monitor = monitor
+        monitor.start { [weak self] fallback in
+            self?.announced(session, fallback: fallback)
         }
-        // Nothing asks what's playing on a timer: the helper announces every change, Music and Spotify announce their
-        // own, and the position moves on locally. Waking up is the one moment worth a look of its own.
-        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
-            wakeObservers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.announced(session, fallback: true) }
-            })
-        }
-        NowPlayingHelper.shared.onChange = { [weak self] in Task { @MainActor in self?.announced(session) } }
-        NowPlayingHelper.shared.keepListening(inBackground: true)
         refresh()
     }
-    private var wakeObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var fallbackRead: Task<Void, Never>?
     /// Music and Spotify report many of the same changes as MediaRemote. Give the system
     /// notification first chance and keep a single fallback for a missed event or a wake.
@@ -332,6 +325,13 @@ final class MediaService {
         async let snapshot = read()
         await refreshPlayers()
         return await snapshot
+    }
+
+    /// A remote or muted player may publish without starting local audio.
+    /// Check once on demand when opening a previously idle overview.
+    func checkIdleSession() {
+        guard monitor?.listening == false, source == nil else { return }
+        refresh()
     }
 
     func refresh() {
@@ -404,7 +404,7 @@ final class MediaService {
             guard self.stillWanted(currentGeneration, selection) else { return }
             let nativeCover = await Self.prepareCover(native?.artwork)
             guard self.stillWanted(currentGeneration, selection) else { return }
-            self.refreshing = false
+            defer { self.refreshing = false }
             guard self.playerAccess, let native else {
                 guard switching || !self.bridgesGap() else { return }
                 self.clearPlayback()
@@ -572,14 +572,9 @@ final class MediaService {
         discoveredPlayers = []
         sleepTimer.cancel(); selectionLoading = false
         updateTask?.cancel(); updateTask = nil; refreshing = false
-        if started {
-            NowPlayingHelper.shared.onChange = nil
-            NowPlayingHelper.shared.stop()
-            started = false
-        }
+        monitor?.stop()
+        monitor = nil
         artworkTask?.cancel(); commandTask?.cancel()
-        observers.forEach { DistributedNotificationCenter.default().removeObserver($0) }; observers.removeAll()
-        wakeObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }; wakeObservers.removeAll()
         commandPending = false; chooser.forget()
         clearPlayback(); message = nil; systemAvailable = false
     }

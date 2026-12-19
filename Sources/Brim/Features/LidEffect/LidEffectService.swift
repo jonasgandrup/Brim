@@ -223,18 +223,17 @@ final class LidEffectService {
         }
         if lastSeenAngle.map({ abs($0 - angle) >= 1 }) ?? true { lastSeenAngle = angle; lastMovedAt = now }
         // Establish the real resting angle before drawing anything. Never start with a frozen overlay.
-        referenceAngle = HingeMotion.openReference(angle: angle, previous: referenceAngle)
-        if let reference = referenceAngle {
-            referenceAngle = HingeMotion.settledReference(angle: angle, reference: reference, stillFor: now.timeIntervalSince(lastMovedAt))
-        }
-        let next = HingeMotion.progress(angle: angle, reference: referenceAngle ?? angle)
+        let peak = HingeMotion.openReference(angle: angle, previous: referenceAngle)
+        let reference = HingeMotion.settledReference(angle: angle, reference: peak, stillFor: now.timeIntervalSince(lastMovedAt))
+        if referenceAngle != reference { referenceAngle = reference }
+        let next = HingeMotion.progress(angle: angle, reference: reference)
         verifyDesktopCapture()
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             progress = 0; panel?.orderOut(nil); snapshot = nil; captureAttempted = false
             captureTask?.cancel(); return
         }
         guard !AppEnvironment.isSmokeTest else { return }
-        progress = next
+        if progress != next { progress = next }
         // Enter from an exactly flat snapshot if capture arrives after the lid has begun moving.
         // Subsequent sensor samples catch up smoothly, rather than jumping to an already folded pose.
         if let snapshotReadyAt, snapshot != nil {
@@ -254,8 +253,10 @@ final class LidEffectService {
         }
         if panel == nil { makePanel() }
         if !captureAttempted && Date() >= captureRetryAfter { captureAttempted = true; captureDesktop() }
-        if next > 0.001 && snapshot != nil { panel?.orderFrontRegardless() }
-        else { panel?.orderOut(nil) }
+        let visible = next > 0.001 && snapshot != nil
+        if let panel, panel.isVisible != visible {
+            if visible { panel.orderFrontRegardless() } else { panel.orderOut(nil) }
+        }
     }
     private var builtInScreen: NSScreen? {
         NSScreen.screens.first { screen in

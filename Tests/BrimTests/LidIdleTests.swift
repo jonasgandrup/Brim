@@ -50,25 +50,25 @@ import os
 
 @Test func restingHingeReturnsOnTheFirstChangeOrReadError() async {
     for expected: Double? in [99, 101, nil] {
-        var count = 0
+        let count = OSAllocatedUnfairLock(initialState: 0)
         let sample = await HingeMotion.waitForMovement(from: 100, interval: .zero) {
-            count += 1
-            return count == 3 ? expected : 100
+            let index = count.withLock { $0 += 1; return $0 }
+            return index == 3 ? expected : 100
         }
         #expect(sample == expected)
-        #expect(count == 3)
+        #expect(count.withLock { $0 } == 3)
     }
 }
 
 @Test func restingHingePeriodicallyRechecksAccessAndStopsOnCancellation() async {
-    var count = 0
+    let count = OSAllocatedUnfairLock(initialState: 0)
     let sample = await HingeMotion.waitForMovement(from: 100, interval: .zero) {
-        count += 1
+        count.withLock { $0 += 1 }
         return 100
     }
     #expect(sample == 100)
-    #expect(count == 8)
-    #expect(HingeMotion.restingInterval * count == .seconds(1))
+    #expect(count.withLock { $0 } == 8)
+    #expect(HingeMotion.restingInterval * count.withLock { $0 } == .seconds(1))
     let pending = Task {
         await HingeMotion.waitForMovement(from: 100, interval: .seconds(10)) {
             Issue.record("Read the hinge after cancellation")

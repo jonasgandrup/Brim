@@ -12,11 +12,13 @@ private final class IslandHostingView: NSHostingView<IslandView> {
     private(set) var layout = IslandLayout(cutoutWidth: 190, menuBarHeight: 32, hasHardwareNotch: true)
     private(set) var panel: NSPanel?
     private(set) var displayFrame: CGRect?
+    @ObservationIgnored private var eviction: Task<Void, Never>?
     @ObservationIgnored private var idleHideTask: Task<Void, Never>?
     @ObservationIgnored private(set) var hasContent = false
     @ObservationIgnored private var panelKeyObserver: NSObjectProtocol?
 
     func detach() {
+        cancelEviction()
         idleHideTask?.cancel()
         idleHideTask = nil
         if let panelKeyObserver { NotificationCenter.default.removeObserver(panelKeyObserver) }
@@ -75,12 +77,29 @@ private final class IslandHostingView: NSHostingView<IslandView> {
         let frame = layout.panelFrame(on: displayFrame)
         if panel.frame != frame { panel.setFrame(frame, display: false) }
         hosting.layoutSubtreeIfNeeded()
+        // A hover may be cancelled before the panel ever becomes visible.
+        if !panel.isVisible { scheduleEviction() }
+    }
+
+    private func cancelEviction() {
+        eviction?.cancel()
+        eviction = nil
+    }
+
+    private func scheduleEviction() {
+        guard hasContent, eviction == nil else { return }
+        eviction = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            self?.eviction = nil
+            self?.discardHiddenContent()
+        }
     }
 
     /// Release only the view tree. Keep the screen geometry, pointer
     /// routing and key observer so a later interaction can mount it again.
     func discardHiddenContent() {
         guard hasContent, let panel, !panel.isVisible else { return }
+        cancelEviction()
         panel.contentView = nil
         hasContent = false
     }
@@ -90,7 +109,9 @@ private final class IslandHostingView: NSHostingView<IslandView> {
         if hideImmediately {
             idleHideTask?.cancel(); idleHideTask = nil
             panel.alphaValue = 0; panel.orderOut(nil)
+            scheduleEviction()
         } else if presentation != .hidden {
+            cancelEviction()
             idleHideTask?.cancel(); idleHideTask = nil
             if !panel.isVisible { panel.alphaValue = 1; panel.orderFrontRegardless() }
         } else if panel.isVisible && idleHideTask == nil {
@@ -100,6 +121,7 @@ private final class IslandHostingView: NSHostingView<IslandView> {
                 try? await Task.sleep(for: .milliseconds(220))
                 guard !Task.isCancelled, let self else { return }
                 self.panel?.orderOut(nil); self.idleHideTask = nil
+                self.scheduleEviction()
             }
         }
     }

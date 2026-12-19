@@ -1,9 +1,10 @@
 import AppKit
 
-/// Keep a closed window ready for reuse while memory is plentiful. Under
-/// pressure, navigation stays in the model and AppKit remembers the frame.
+/// Reuse a quick reopen. Release the hosting tree on pressure or after
+/// the grace period. The model holds navigation and AppKit retains the frame.
 final class BrimSettingsWindow: NSWindow {
     var onDiscard: () -> Void = {}
+    private var eviction: Task<Void, Never>?
     private var pressure: DispatchSourceMemoryPressure?
 
     func present() {
@@ -20,6 +21,10 @@ final class BrimSettingsWindow: NSWindow {
         }
         pressure = source
         source.resume()
+        eviction = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(60)) } catch { return }
+            self?.discardIfClosed()
+        }
     }
 
     func discardIfClosed() {
@@ -32,6 +37,8 @@ final class BrimSettingsWindow: NSWindow {
     }
 
     private func stopWatchingPressure() {
+        eviction?.cancel()
+        eviction = nil
         pressure?.cancel()
         pressure = nil
     }

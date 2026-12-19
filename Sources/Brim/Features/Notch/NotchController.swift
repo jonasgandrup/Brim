@@ -199,7 +199,7 @@ final class NotchController {
         IslandAvailability(locked: suspended, hiddenByUser: presentationMode, transitioning: transitioning)
     }
     var presentation: IslandPresentation { resolvePresentation(compactActivities) }
-    private func resolvePresentation(_ current: @autoclosure () -> CompactActivities) -> IslandPresentation {
+    func resolvePresentation(_ current: @autoclosure () -> CompactActivities) -> IslandPresentation {
         guard availability == .ready else { return .hidden }
         if wingsAside && !expanded { return .hidden }
         return .resolve(expanded: expanded, activities: current(),
@@ -360,6 +360,11 @@ final class NotchController {
         // While the smoke test drives a pretend pointer, the real one doesn't get a say.
         pointer.start { [weak self] point in
             guard let self, self.previewPointer == nil else { return }
+            // Nothing about routing changes while moving within the open
+            // pane. Boundary, drag and resize events still use the full path.
+            if let point, self.expanded, self.pointerInside, self.resizeAnchor == nil,
+               !self.fileDragActive, !self.dropTargeted, self.availability == .ready,
+               self.pointerRegion(for: .expanded, hasBubble: false)?.contains(point) == true { return }
             self.updateInteraction(at: point)
         }
         let mouseEvents: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .leftMouseDragged, .leftMouseUp]
@@ -542,9 +547,7 @@ final class NotchController {
         windowHost.attach(to: screen) { [weak self] in self?.keys.stop() }
         updateInteraction(scheduleHover: false)
     }
-    /// Once the user opens a Brim window, the SwiftUI runtime is warm. Prepare
-    /// the closed surface for preview or expansion without ordering it onscreen,
-    /// starting gesture monitoring, or mounting any pane and its live timers.
+    /// Prepare closed geometry during hover dwell without mounting live panes.
     func prepareIslandSurface() {
         guard availability == .ready, panel != nil else { return }
         mountIslandIfNeeded()
@@ -601,7 +604,7 @@ final class NotchController {
         let target = contextTab(at: point ?? previewPointer ?? NSEvent.mouseLocation)
         // Prepare the first view during the hover dwell instead of making
         // the opening animation wait for SwiftUI after the dwell has elapsed.
-        mountIslandIfNeeded()
+        prepareIslandSurface()
         hoverTask = Task { [weak self] in
             try? await Task.sleep(until: deadline, clock: .continuous)
             guard !Task.isCancelled, let self else { return }

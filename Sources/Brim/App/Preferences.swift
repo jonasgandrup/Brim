@@ -182,11 +182,7 @@ final class Preferences {
     /// Reads only the settings that need to reconfigure a service. Display-only
     /// choices are observed by their views. No per-render hashable array.
     func trackServiceSettings() {
-        _ = (notchEnabled, switcherEnabled, scaleEnabled, lidEffectEnabled, lidFoldStyle)
-        _ = (showOnExternal, followActiveDisplay, toolShortcutsEnabled, toolShortcutModifiers, sectionShortcuts)
-        _ = (mediaEnabled, playerAccess, screenshotShelf, keepShelf, calendarPreview, liveTransfers)
-        _ = (bluetoothBatteries, menuBarStatus, systemChanges, smallNotices, openWhenIdle)
-        _ = (showFiles, showClipboard, showClock, shortcut, automaticUpdateChecks)
+        _ = ServicePlan(self)
     }
 
     func applyAppearance() {
