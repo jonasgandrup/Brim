@@ -104,7 +104,7 @@ final class BrimAppModel {
     var islandSection: IslandSection?
     var loginEnabled = false
     var loginMessage: String?
-    private(set) var settingsWindow: NSWindow?
+    private(set) var settingsWindow: BrimSettingsWindow?
     private(set) var scaleWindow: NSWindow?
     @ObservationIgnored private var activationObserver: NSObjectProtocol?
     @ObservationIgnored private var active = false
@@ -119,7 +119,7 @@ final class BrimAppModel {
                 if self.preferences.lidEffectEnabled { self.lid.verifyDesktopCapture() }
                 if self.preferences.switcherEnabled { self.switcher.configure(preferences: self.preferences) }
                 if self.preferences.calendarPreview { self.notch.calendar.recheckAccess() }
-                if self.settingsWindow != nil { self.refreshLogin() }
+                if self.settingsWindow?.isVisible == true { self.refreshLogin() }
             }
         }
     }
@@ -211,7 +211,7 @@ final class BrimAppModel {
         if settingsWindow == nil {
             refreshLogin()
             if !needsPermissions { permissions.refresh() }
-            let window = SettingsWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 690), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+            let window = BrimSettingsWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 690), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
             window.title = String(localized: "Brim Settings"); window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
             window.minSize = NSSize(width: 820, height: 600); window.isReleasedWhenClosed = false
             // AppKit already owns the saved frame and minimum size. Avoid
@@ -222,10 +222,10 @@ final class BrimAppModel {
             let frameName = AppEnvironment.isSmokeTest ? "BrimSmokeSettings" : "SenseSettings"
             // Where it was left; centred only the first time.
             window.setFrameAutosaveName(frameName); if !window.setFrameUsingName(frameName) { window.center() }
-            window.onClose = { [weak self] in self?.settingsWindow = nil }
+            window.onDiscard = { [weak self] in self?.settingsWindow = nil }
             settingsWindow = window
         }
-        NSApp.activate(); settingsWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(); settingsWindow?.present()
     }
     func openScale() {
         guard preferences.scaleEnabled else { return }
@@ -264,19 +264,5 @@ final class BrimAppModel {
         let status = SMAppService.mainApp.status
         loginEnabled = status == .enabled
         loginMessage = error ?? (status == .requiresApproval ? String(localized: "Approve Brim in System Settings → General → Login Items.") : nil)
-    }
-}
-
-
-/// The app model owns the selected page and AppKit saves the frame. Releasing
-/// the host on close also stops its subscriptions to live app state.
-private final class SettingsWindow: NSWindow {
-    var onClose: () -> Void = {}
-
-    override func close() {
-        super.close()
-        contentView = nil
-        onClose()
-        onClose = {}
     }
 }

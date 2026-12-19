@@ -72,7 +72,9 @@ private final class IslandHostingView: NSHostingView<IslandView> {
         hosting.sizingOptions = []
         panel.contentView = hosting
         edge?.watch(hosting)
-        panel.setFrame(layout.panelFrame(on: displayFrame), display: true)
+        let frame = layout.panelFrame(on: displayFrame)
+        if panel.frame != frame { panel.setFrame(frame, display: false) }
+        hosting.layoutSubtreeIfNeeded()
     }
 
     func update(_ presentation: IslandPresentation, hideImmediately: Bool) {

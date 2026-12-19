@@ -576,6 +576,9 @@ final class NotchController {
         let delay = hoverIntent.delay
         let fast = hoverIntent.fastApproach
         let target = contextTab(at: point ?? previewPointer ?? NSEvent.mouseLocation)
+        // Prepare the first view during the hover dwell instead of making
+        // the opening animation wait for SwiftUI after the dwell has elapsed.
+        mountIslandIfNeeded()
         hoverTask = Task { [weak self] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self else { return }

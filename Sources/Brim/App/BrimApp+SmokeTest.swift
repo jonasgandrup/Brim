@@ -185,11 +185,16 @@ extension BrimAppModel {
         let pageBeforeClose = page
         let priorWindow = settingsWindow
         priorWindow?.close()
+        openSettings()
+        priorWindow?.discardIfClosed()
+        let reused = settingsWindow === priorWindow && settingsWindow?.isVisible == true && priorWindow?.contentView != nil
+        priorWindow?.close()
+        priorWindow?.discardIfClosed()
         let released = priorWindow != nil && settingsWindow == nil && priorWindow?.contentView == nil
         openSettings()
         let reopened = settingsWindow !== priorWindow && settingsWindow?.isVisible == true && page == pageBeforeClose
         let report: [String: Any] = ["activitiesAndPresentation": notch.smoke.activityChecks, "toolShortcuts": shortcutChecks,"app": "Brim", "bundleID": Bundle.main.bundleIdentifier ?? "unbundled", "settingsWindow": settingsWindow != nil, "rendered": rendered, "previewMode": "own-window capture",
-            "settingsHostReleased": released, "settingsReopened": reopened,
+            "settingsHostReused": reused, "settingsHostReleased": released, "settingsReopened": reopened,
             "menuBarIconVisible": statusBar?.isVisible ?? false,
             "menuBarFrame": [statusFrame.minX, statusFrame.minY, statusFrame.width, statusFrame.height],
             "menuEntries": statusBar?.menuTitles ?? [],

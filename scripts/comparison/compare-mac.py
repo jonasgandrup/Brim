@@ -58,8 +58,10 @@ def prepare(root, ref):
         # compatibility change from 39c6a92, also present in both newer apps.
         replace(source / "Features/Notch/NowPlayingPane.swift",
                 "set: seek)", "set: { value in seek(value) })")
+    if ref in (BASE, PREVIOUS):
+        flag = "ORIGINAL_BRIM" if ref == BASE else "PREVIOUS_BRIM"
         replace(root / "build.sh", "\nswift build --disable-sandbox --build-system native --cache-path",
-                "\nswift build -Xswiftc -DORIGINAL_BRIM --disable-sandbox --build-system native --cache-path")
+                f"\nswift build -Xswiftc -D{flag} --disable-sandbox --build-system native --cache-path")
 
 
 def build(root, ref):
@@ -118,11 +120,12 @@ def background(executable):
                 row[phase + "_rss_MiB"] = rss
                 row[phase + "_children_MiB"] = children
             elif line.startswith("INTERACTIONS "):
-                _, first, reopen, expand = line.split()
+                _, first, reopen, cold, expand = line.split()
                 row["first_settings_ms"] = float(first)
                 row["reopen_settings_ms"] = float(reopen)
+                row["later_settings_ms"] = float(cold)
                 row["expand_ms"] = float(expand)
-        if proc.wait() or len(row) != 12:
+        if proc.wait() or len(row) != 17:
             raise RuntimeError(f"Incomplete background run of {executable}")
     return row
 
@@ -130,7 +133,7 @@ def background(executable):
 def compare_background(apps):
     samples = {label: [] for label in apps}
     labels = list(apps)
-    # Rotate first position equally. Settings opens and closes once per process.
+    # Rotate first position equally. All builds exercise both quick and delayed reopening.
     for index in range(len(labels)):
         for label in labels[index:] + labels[:index]:
             row = background(apps[label])

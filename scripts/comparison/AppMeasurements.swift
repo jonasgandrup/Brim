@@ -29,8 +29,8 @@ import AppKit
         return seconds(usage.ru_utime) + seconds(usage.ru_stime)
     }
 
-    private static func idle(_ phase: String, model: BrimAppModel) async throws {
-        try await Task.sleep(for: .seconds(4))
+    private static func idle(_ phase: String, model: BrimAppModel, settle: Duration) async throws {
+        try await Task.sleep(for: settle)
         precondition(model.settingsWindow?.isVisible != true && !model.notch.expanded)
         let start = DispatchTime.now().uptimeNanoseconds
         let cpu = cpuSeconds()
@@ -46,12 +46,19 @@ import AppKit
     static func background(_ model: BrimAppModel) async throws {
         precondition(model.settingsWindow == nil && model.notch.displayFrame != nil)
         signal("BACKGROUND_READY")
-        try await idle("background", model: model)
+        try await idle("background", model: model, settle: .seconds(4))
+        try await idle("settled", model: model, settle: .zero)
         let first = showSettings(model)
         try await Task.sleep(for: .seconds(1))
         model.settingsWindow?.close()
-        try await idle("after_close", model: model)
+        try await Task.sleep(for: .seconds(1))
         let reopen = showSettings(model)
+        model.settingsWindow?.close()
+        try await idle("after_close", model: model, settle: .seconds(18))
+        #if !ORIGINAL_BRIM && !PREVIOUS_BRIM
+        precondition(model.settingsWindow == nil)
+        #endif
+        let cold = showSettings(model)
         model.settingsWindow?.close()
         try await Task.sleep(for: .milliseconds(500))
         let start = DispatchTime.now().uptimeNanoseconds
@@ -59,7 +66,7 @@ import AppKit
         model.notch.panel?.contentView?.layoutSubtreeIfNeeded()
         let expand = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
         precondition(model.notch.expanded && model.notch.panel?.isVisible == true)
-        signal("INTERACTIONS \(first) \(reopen) \(expand)")
+        signal("INTERACTIONS \(first) \(reopen) \(cold) \(expand)")
     }
 
     private static func showSettings(_ model: BrimAppModel) -> Double {
