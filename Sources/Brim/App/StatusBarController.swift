@@ -14,6 +14,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         guard let button = item.button, let window = button.window else { return nil }
         return window.convertToScreen(button.convert(button.bounds, to: nil))
     }
+    func verifyMenuImages() -> Bool {
+        guard menu.delegate === self else { return false }
+        menuNeedsUpdate(menu)
+        return menu.items.contains { $0.image != nil && $0.action == #selector(openSettings) }
+    }
     var menuTitles: [String] { menu.items.filter { !$0.isSeparatorItem }.map(\.title) }
     #endif
 
@@ -45,7 +50,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.autoenablesItems = false
         menu.delegate = self
         item.menu = menu
-        rebuildMenu()
+        // Actions and keyboard equivalents are available immediately. AppKit
+        // asks for a fresh menu before display, including its SF Symbols.
+        rebuildMenu(includeImages: false)
         installApplicationMenu()
         observeStatus()
     }
@@ -155,15 +162,15 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         NSApp.mainMenu = main
     }
     func menuNeedsUpdate(_ menu: NSMenu) { rebuildMenu() }
-    @discardableResult
-    private func add(_ title: String, action: Selector? = nil, key: String = "", symbol: String? = nil) -> NSMenuItem {
-        let entry = NSMenuItem(title: title, action: action, keyEquivalent: key)
-        entry.target = self
-        if let symbol { entry.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
-        menu.addItem(entry)
-        return entry
-    }
-    private func rebuildMenu() {
+    private func rebuildMenu(includeImages: Bool = true) {
+        @discardableResult
+        func add(_ title: String, action: Selector? = nil, key: String = "", symbol: String? = nil) -> NSMenuItem {
+            let entry = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            entry.target = self
+            if includeImages, let symbol { entry.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+            menu.addItem(entry)
+            return entry
+        }
         menu.removeAllItems()
         let notch = model.notch
         let ready = model.preferences.notchEnabled && !notch.presentationMode
@@ -191,7 +198,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             let keyed = model.preferences.toolShortcutsEnabled && model.preferences.sectionShortcuts
             let entry = NSMenuItem(title: title, action: action, keyEquivalent: keyed ? key : "")
             entry.target = self; entry.isEnabled = ready
-            entry.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            if includeImages { entry.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
             if keyed { entry.keyEquivalentModifierMask = model.preferences.toolShortcutModifiers.menuMask }
             sections.addItem(entry)
         }

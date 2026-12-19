@@ -58,10 +58,8 @@ def prepare(root, ref):
         # compatibility change from 39c6a92, also present in both newer apps.
         replace(source / "Features/Notch/NowPlayingPane.swift",
                 "set: seek)", "set: { value in seek(value) })")
-    if ref in (BASE, PREVIOUS):
-        flag = "ORIGINAL_BRIM" if ref == BASE else "PREVIOUS_BRIM"
         replace(root / "build.sh", "\nswift build --disable-sandbox --build-system native --cache-path",
-                f"\nswift build -Xswiftc -D{flag} --disable-sandbox --build-system native --cache-path")
+                "\nswift build -Xswiftc -DORIGINAL_BRIM --disable-sandbox --build-system native --cache-path")
 
 
 def build(root, ref):
@@ -104,11 +102,13 @@ def resident_memory(pid):
     return parent / 1024, children / 1024
 
 
-def background(executable):
-    start = time.perf_counter()
+def background(executable, startup_only=False):
+    command = [executable, "--smoke-test", "--measure-background"]
+    if startup_only:
+        command.append("--startup-only")
     row = {}
-    with subprocess.Popen([executable, "--smoke-test", "--measure-background"],
-                          stdout=subprocess.PIPE, text=True) as proc:
+    start = time.perf_counter()
+    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as proc:
         for line in proc.stdout:
             if line.strip() == "BACKGROUND_READY":
                 row["background_ready_ms"] = (time.perf_counter() - start) * 1000
@@ -125,7 +125,7 @@ def background(executable):
                 row["reopen_settings_ms"] = float(reopen)
                 row["later_settings_ms"] = float(cold)
                 row["expand_ms"] = float(expand)
-        if proc.wait() or len(row) != 17:
+        if proc.wait() or "background_ready_ms" not in row or len(row) != (1 if startup_only else 17):
             raise RuntimeError(f"Incomplete background run of {executable}")
     return row
 
@@ -133,6 +133,12 @@ def background(executable):
 def compare_background(apps):
     samples = {label: [] for label in apps}
     labels = list(apps)
+    # Adjacent launch measurements are less exposed to changing host load
+    # than starts separated by the long idle intervals.
+    for group, order in enumerate(permutations(apps), 1):
+        for label in order:
+            row = background(apps[label], startup_only=True)
+            print("BRIM_START_RUN", group, label, json.dumps(row), flush=True)
     # Rotate first position equally. All builds exercise both quick and delayed reopening.
     for index in range(len(labels)):
         for label in labels[index:] + labels[:index]:

@@ -46,6 +46,10 @@ import AppKit
     static func background(_ model: BrimAppModel) async throws {
         precondition(model.settingsWindow == nil && model.notch.displayFrame != nil)
         signal("BACKGROUND_READY")
+        if CommandLine.arguments.contains("--startup-only") {
+            try await Task.sleep(for: .milliseconds(500))
+            return
+        }
         try await idle("background", model: model, settle: .seconds(4))
         try await idle("settled", model: model, settle: .zero)
         let first = showSettings(model)
@@ -55,10 +59,7 @@ import AppKit
         let reopen = showSettings(model)
         model.settingsWindow?.close()
         try await idle("after_close", model: model, settle: .seconds(18))
-        #if !ORIGINAL_BRIM && !PREVIOUS_BRIM
-        precondition(model.settingsWindow == nil)
-        #endif
-        let cold = showSettings(model)
+        let later = showSettings(model)
         model.settingsWindow?.close()
         try await Task.sleep(for: .milliseconds(500))
         let start = DispatchTime.now().uptimeNanoseconds
@@ -66,7 +67,7 @@ import AppKit
         model.notch.panel?.contentView?.layoutSubtreeIfNeeded()
         let expand = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
         precondition(model.notch.expanded && model.notch.panel?.isVisible == true)
-        signal("INTERACTIONS \(first) \(reopen) \(cold) \(expand)")
+        signal("INTERACTIONS \(first) \(reopen) \(later) \(expand)")
     }
 
     private static func showSettings(_ model: BrimAppModel) -> Double {

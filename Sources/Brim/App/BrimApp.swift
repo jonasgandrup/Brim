@@ -24,7 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var ready = false
     private var waitingLinks: [URL] = []
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
+        if NSApp.activationPolicy() != .accessory { NSApp.setActivationPolicy(.accessory) }
         let model = BrimAppModel.shared
         statusBar = StatusBarController(model: model)
         model.start()

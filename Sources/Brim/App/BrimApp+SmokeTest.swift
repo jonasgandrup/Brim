@@ -182,6 +182,7 @@ extension BrimAppModel {
         let islandFrame = notch.panelFrame ?? .zero
         let shortcutChecks = toolShortcuts.checkDelivery()
         let liveWindows = CommandLine.arguments.contains("--check-switcher") ? await switcher.checkLiveWindows() : [:]
+        let initialMenu = statusBar?.menuTitles ?? []
         let pageBeforeClose = page
         let priorWindow = settingsWindow
         priorWindow?.close()
@@ -197,7 +198,7 @@ extension BrimAppModel {
             "settingsHostReused": reused, "settingsHostReleased": released, "settingsReopened": reopened,
             "menuBarIconVisible": statusBar?.isVisible ?? false,
             "menuBarFrame": [statusFrame.minX, statusFrame.minY, statusFrame.width, statusFrame.height],
-            "menuEntries": statusBar?.menuTitles ?? [],
+            "menuEntries": initialMenu, "menuImagesOnOpen": statusBar?.verifyMenuImages() ?? false,
             "islandPanelFrame": [islandFrame.minX, islandFrame.minY, islandFrame.width, islandFrame.height],
             "islandExpectedPanelSize": [notch.layout.expandedSize.width, notch.layout.expandedSize.height],
             "islandIdleHidden": notch.presentation == .hidden,
