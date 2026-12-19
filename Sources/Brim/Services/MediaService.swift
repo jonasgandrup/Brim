@@ -587,14 +587,17 @@ final class MediaService {
         guard let app = parentSource ?? source, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app) else { return }
         NSWorkspace.shared.openApplication(at: url, configuration: .init())
     }
-    func command(_ command: String) {
-        guard !commandPending, !selectionLoading, let item = itemIdentity else { return }
+    /// The controls submit and return immediately. Callers that need the outcome
+    /// can wait for this specific command, including its confirmation read.
+    @discardableResult
+    func command(_ command: String) -> Task<Void, Never>? {
+        guard !commandPending, !selectionLoading, let item = itemIdentity else { return nil }
         let action: MediaPlaybackAction
         switch command {
         case "playpause": action = playing ? .pause : .play
         case "next track": action = .next
         case "previous track": action = .previous
-        default: return
+        default: return nil
         }
         let request = MediaPlaybackRequest(item: item, action: action)
         // A paused player on the island isn't read again on its own; this click is worth a look.
@@ -623,15 +626,24 @@ final class MediaService {
                 if changesRate { await self.noticeIfIgnored(action, by: item, generation: currentGeneration) }
             } else {
                 self.message = result.stale ? String(localized: "The player changed. Try again on the current track.") : String(localized: "This player didn’t accept the command. Open it to control playback.")
-                if result.stale { self.changeWaiting = true; self.readWaitingChange() }
+                if result.stale {
+                    self.changeWaiting = true; self.readWaitingChange()
+                    await self.updateTask?.value
+                }
             }
         }
+        return commandTask
     }
     /// A player can take a command and do nothing with it. Chrome does that for a background tab it has put to sleep,
     /// and leaves the media keys unanswered too, so say so rather than leave the button looking broken.
     private func noticeIfIgnored(_ action: MediaPlaybackAction, by item: MediaItemIdentity, generation expected: Int) async {
-        // One deadline instead of waking ten times a second to inspect the same state.
-        do { try await Task.sleep(for: .seconds(2)) } catch { return }
+        // A successful readback needs no timer. An unconfirmed command keeps
+        // the original two-second grace period, including time spent reading.
+        let deadline = ContinuousClock.now + .seconds(2)
+        await updateTask?.value
+        guard !Task.isCancelled, generation == expected, itemIdentity == item,
+              playing != (action == .play) else { return }
+        do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
         guard !Task.isCancelled, generation == expected, itemIdentity == item,
               playing != (action == .play), !refreshing, !commandPending else { return }
         message = String(localized: "\(sourceName) didn’t respond. Open it to control playback.")

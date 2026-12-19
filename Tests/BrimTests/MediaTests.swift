@@ -143,15 +143,12 @@ private actor PlaybackRecorder {
     let media = MediaService()
     media.playbackTransport = { await recorder.receive($0, system: $1) }
     media.apply(.init(available: true, title: "Audio A", source: "player.a", rate: 1, playerPath: "session.a"))
-    media.command("playpause")
+    let pause = media.command("playpause")
     #expect(media.commandPending)
     // Repeated clicks during dispatch must not toggle or queue commands for another player.
     media.command("playpause")
     media.apply(.init(available: true, title: "Video B", source: "player.b", rate: 1, playerPath: "session.b"))
-    for _ in 0..<100 {
-        if !media.commandPending { break }
-        try? await Task.sleep(for: .milliseconds(10))
-    }
+    await pause?.value
     let requests = await recorder.requests
     #expect(requests.count == 1)
     #expect(requests.first?.action == .pause)
@@ -170,11 +167,7 @@ private actor PlaybackRecorder {
     let media = MediaService()
     media.playbackTransport = { await recorder.receive($0, system: $1) }
     media.apply(.init(available: true, title: "Track", source: "com.spotify.client", rate: 1, playerPath: "spotify.session"))
-    media.command("playpause")
-    for _ in 0..<100 {
-        if !media.commandPending { break }
-        try? await Task.sleep(for: .milliseconds(10))
-    }
+    await media.command("playpause")?.value
     #expect(await recorder.requests.count == 1)
     #expect(await recorder.systemRoutes == [true])
     #expect(media.playing) // Failure must not manufacture a paused state.
@@ -188,11 +181,7 @@ private actor PlaybackRecorder {
     let media = MediaService()
     media.playbackTransport = { await recorder.receive($0, system: $1) }
     media.apply(.init(available: true, title: "Paused track", source: "player.a", rate: 0, playerPath: "session.a"))
-    media.command("playpause")
-    for _ in 0..<100 {
-        if !media.commandPending { break }
-        try? await Task.sleep(for: .milliseconds(10))
-    }
+    await media.command("playpause")?.value
     #expect(await recorder.requests.first?.action == .play)
     #expect(!media.playing)
     media.stop()
@@ -214,11 +203,7 @@ private actor PlaybackRecorder {
     media.playbackTransport = { await recorder.receive($0, system: $1) }
     media.snapshotReader = { .init(available: true, title: "Video B", source: "player.b", rate: 1, playerPath: "session.b") }
     media.apply(.init(available: true, title: "Audio A", source: "player.a", rate: 1, playerPath: "session.a"))
-    media.command("playpause")
-    for _ in 0..<100 {
-        if media.source == "player.b" { break }
-        try? await Task.sleep(for: .milliseconds(10))
-    }
+    await media.command("playpause")?.value
     #expect(await recorder.requests.count == 1)
     #expect(media.source == "player.b"); #expect(media.playing)
     media.stop()
@@ -232,11 +217,7 @@ private actor PlaybackRecorder {
     media.playersReader = { [] }
     media.snapshotReader = { paused }
     media.apply(paused)
-    media.command("playpause")
-    for _ in 0..<40 {
-        if media.message != nil { break }
-        try? await Task.sleep(for: .milliseconds(100))
-    }
+    await media.command("playpause")?.value
     #expect(await recorder.requests.first?.action == .play)
     #expect(!media.playing)
     #expect(media.message != nil)
@@ -250,8 +231,9 @@ private actor PlaybackRecorder {
     media.playersReader = { [] }
     media.snapshotReader = { .init(available: true, title: "Track", source: "player.a", rate: 0, playerPath: "session.a") }
     media.apply(.init(available: true, title: "Track", source: "player.a", rate: 1, playerPath: "session.a"))
-    media.command("playpause")
-    try? await Task.sleep(for: .milliseconds(2600))
+    await media.command("playpause")?.value
+    #expect(await recorder.requests.first?.action == .pause)
+    #expect(!media.refreshing)
     #expect(!media.playing)
     #expect(media.message == nil)
     media.stop()
