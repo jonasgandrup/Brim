@@ -77,6 +77,14 @@ private final class IslandHostingView: NSHostingView<IslandView> {
         hosting.layoutSubtreeIfNeeded()
     }
 
+    /// Release only the view tree. Keep the screen geometry, pointer
+    /// routing and key observer so a later interaction can mount it again.
+    func discardHiddenContent() {
+        guard hasContent, let panel, !panel.isVisible else { return }
+        panel.contentView = nil
+        hasContent = false
+    }
+
     func update(_ presentation: IslandPresentation, hideImmediately: Bool) {
         guard let panel else { return }
         if hideImmediately {

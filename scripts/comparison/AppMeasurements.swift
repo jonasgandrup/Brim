@@ -50,6 +50,10 @@ import AppKit
             try await Task.sleep(for: .milliseconds(500))
             return
         }
+        if CommandLine.arguments.contains("--hover-first") {
+            try await hoverFirst(model.notch)
+            return
+        }
         if CommandLine.arguments.contains("--island-first") {
             try await Task.sleep(for: .milliseconds(500))
             precondition(model.settingsWindow == nil && !model.notch.expanded)
@@ -72,6 +76,34 @@ import AppKit
         try await Task.sleep(for: .milliseconds(500))
         let expand = expandIsland(model)
         signal("INTERACTIONS \(first) \(reopen) \(later) \(expand)")
+    }
+
+    /// Test the real dwell path on a fresh process. The synthetic events are
+    /// passed directly to Brim and never posted to the user's event stream.
+    private static func hoverFirst(_ island: NotchController) async throws {
+        guard let screen = island.displayFrame,
+              let release = NSEvent.mouseEvent(with: .leftMouseUp, location: .zero, modifierFlags: [],
+                  timestamp: 0, windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 0)
+        else { fatalError("Missing test display or mouse event") }
+        island.previewPointer = CGPoint(x: screen.midX, y: screen.midY)
+        island.updateInteraction()
+        try await Task.sleep(for: .milliseconds(500))
+        let releases = DispatchTime.now().uptimeNanoseconds
+        for _ in 0..<1000 { island.trackMouseEvent(release) }
+        let releaseMS = Double(DispatchTime.now().uptimeNanoseconds - releases) / 1e6
+        precondition(!island.expanded && !island.pointerInside)
+        let target = island.layout.idleHoverFrame(on: screen)
+        island.previewPointer = CGPoint(x: target.midX, y: target.midY)
+        let start = DispatchTime.now().uptimeNanoseconds
+        island.updateInteraction()
+        let deadline = ContinuousClock.now + .seconds(4)
+        while !island.expanded && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5), tolerance: .milliseconds(1))
+        }
+        island.panel?.contentView?.layoutSubtreeIfNeeded()
+        let hoverMS = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+        precondition(island.expanded && island.panel?.isVisible == true)
+        signal("HOVER_FIRST \(hoverMS) \(releaseMS)")
     }
 
     private static func expandIsland(_ model: BrimAppModel) -> Double {

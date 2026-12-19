@@ -112,6 +112,10 @@ def background(executable, mode="idle"):
         for line in proc.stdout:
             if line.strip() == "BACKGROUND_READY":
                 row["background_ready_ms"] = (time.perf_counter() - start) * 1000
+            elif line.startswith("HOVER_FIRST "):
+                _, hover, releases = line.split()
+                row["hover_first_ms"] = float(hover)
+                row["mouse_releases_1000"] = float(releases)
             elif line.startswith("ISLAND_FIRST "):
                 row["island_first_ms"] = float(line.split()[1])
             elif line.startswith("IDLE "):
@@ -127,7 +131,7 @@ def background(executable, mode="idle"):
                 row["reopen_settings_ms"] = float(reopen)
                 row["later_settings_ms"] = float(cold)
                 row["expand_ms"] = float(expand)
-        expected = {"startup-only": 1, "island-first": 2, "idle": 17}[mode]
+        expected = {"startup-only": 1, "island-first": 2, "hover-first": 3, "idle": 17}[mode]
         if proc.wait() or "background_ready_ms" not in row or len(row) != expected:
             raise RuntimeError(f"Incomplete background run of {executable}")
     return row
@@ -138,15 +142,13 @@ def compare_background(apps):
     labels = list(apps)
     # Adjacent launch measurements are less exposed to changing host load
     # than starts separated by the long idle intervals.
-    for group, order in enumerate(permutations(apps), 1):
-        for label in order:
-            row = background(apps[label], "startup-only")
-            print("BRIM_START_RUN", group, label, json.dumps(row), flush=True)
-    # Separate launches keep the Settings and idle measurements unchanged.
-    for group, order in enumerate(permutations(apps), 1):
-        for label in order:
-            row = background(apps[label], "island-first")
-            print("BRIM_ISLAND_RUN", group, label, json.dumps(row), flush=True)
+    # Keep hover and direct expansion in separate fresh processes.
+    for mode, marker in [("startup-only", "BRIM_START_RUN"), ("island-first", "BRIM_ISLAND_RUN"),
+                         ("hover-first", "BRIM_HOVER_RUN")]:
+        for group, order in enumerate(permutations(apps), 1):
+            for label in order:
+                row = background(apps[label], mode)
+                print(marker, group, label, json.dumps(row), flush=True)
     # Rotate first position equally. All builds exercise both quick and delayed reopening.
     for index in range(len(labels)):
         for label in labels[index:] + labels[:index]:

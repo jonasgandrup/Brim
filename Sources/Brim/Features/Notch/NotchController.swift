@@ -550,6 +550,12 @@ final class NotchController {
         mountIslandIfNeeded()
     }
 
+    func discardIdleSurface() {
+        guard !expanded, !paneMounted, !pointerInside, !transitioning,
+              !fileDragActive, presentation == .hidden else { return }
+        windowHost.discardHiddenContent()
+    }
+
     private func mountIslandIfNeeded() {
         guard !windowHost.hasContent, let preferences, let status, let media else { return }
         windowHost.mount(edge: pointer.edge) {
@@ -588,14 +594,16 @@ final class NotchController {
         }
         guard hoverIntent.moved(to: point ?? previewPointer ?? NSEvent.mouseLocation) else { return }
         hoverTask?.cancel()
-        let delay = hoverIntent.delay
+        // Measure the dwell from pointer entry. A cold host can spend much
+        // of this interval on its first layout before the task can start.
+        let deadline = ContinuousClock.now + hoverIntent.delay
         let fast = hoverIntent.fastApproach
         let target = contextTab(at: point ?? previewPointer ?? NSEvent.mouseLocation)
         // Prepare the first view during the hover dwell instead of making
         // the opening animation wait for SwiftUI after the dwell has elapsed.
         mountIslandIfNeeded()
         hoverTask = Task { [weak self] in
-            try? await Task.sleep(for: delay)
+            try? await Task.sleep(until: deadline, clock: .continuous)
             guard !Task.isCancelled, let self else { return }
             self.hoverTask = nil
             let point = self.previewPointer ?? NSEvent.mouseLocation

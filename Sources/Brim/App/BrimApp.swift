@@ -233,7 +233,10 @@ final class BrimAppModel {
             let hosting = NSHostingView(rootView: SettingsView(model: self))
             hosting.sizingOptions = []
             window.contentView = hosting
-            window.onDiscard = { [weak self] in self?.settingsWindow = nil }
+            window.onDiscard = { [weak self] in
+                self?.settingsWindow = nil
+                self?.notch.discardIdleSurface()
+            }
             settingsWindow = window
             Task { @MainActor [weak self, weak window] in
                 guard window?.isVisible == true else { return }
