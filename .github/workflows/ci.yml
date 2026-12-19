@@ -27,3 +27,15 @@ jobs:
           export BRIM_SMOKE_OUTPUT="$(mktemp -d "$RUNNER_TEMP/brim-smoke.XXXXXX")"
           dist/Brim.app/Contents/MacOS/Brim --smoke-test
           python3 scripts/check-smoke.py "$BRIM_SMOKE_OUTPUT"
+  compare-on-one-mac:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: swift --version
+      - name: Alternate original and optimized release apps
+        run: python3 scripts/comparison/compare-mac.py

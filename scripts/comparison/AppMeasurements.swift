@@ -1,0 +1,158 @@
+import AppKit
+
+/// Compiled only in the two temporary release bundles created by compare-mac.py.
+@MainActor enum AppMeasurements {
+    static func measure(_ name: String, _ work: () async throws -> Int) async rethrows {
+        var samples: [UInt64] = []
+        var expected: Int?
+        for _ in 0..<10 {
+            let start = DispatchTime.now().uptimeNanoseconds
+            let check = try await work()
+            let elapsed = DispatchTime.now().uptimeNanoseconds - start
+            if let expected {
+                precondition(expected == check)
+                samples.append(elapsed)
+            }
+            expected = check
+        }
+        print("SAMPLE", name, Double(samples.sorted()[4]) / 1e6, expected!)
+    }
+
+    static func run(_ model: BrimAppModel) async throws {
+        guard let window = model.settingsWindow, window.isVisible, let screen = model.notch.displayFrame else {
+            fatalError("Expected settings and island on the test display")
+        }
+        window.displayIfNeeded()
+        FileHandle.standardOutput.write(Data("SETTINGS_READY\n".utf8))
+        try await Task.sleep(for: .milliseconds(500))
+        let island = model.notch
+        let target = CGPoint(x: screen.midX, y: screen.maxY - 16)
+        await measure("island_layout_10") {
+            for _ in 0..<10 {
+                island.setExpanded(true)
+                island.panel?.contentView?.layoutSubtreeIfNeeded()
+                island.setExpanded(false)
+                island.panel?.contentView?.layoutSubtreeIfNeeded()
+            }
+            return island.expanded ? 0 : 10
+        }
+        island.setExpanded(true)
+        await measure("pointer_hits_1000") {
+            var hits = 0
+            for i in 0..<1000 {
+                if island.containsPointer(CGPoint(x: target.x + CGFloat(i % 20), y: target.y)) { hits += 1 }
+            }
+            precondition(hits == 1000)
+            return hits
+        }
+        island.setExpanded(false)
+        try await files()
+        await media()
+        await windows()
+    }
+
+    static func files() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let urls = (0..<2000).map { root.appendingPathComponent("file-\($0).txt", isDirectory: false) }
+        for url in urls { try Data().write(to: url) }
+        for count in [5, 1000] {
+            let batch = Array(urls.prefix(count))
+            await measure("shelf_add_\(count)") {
+                let shelf = FileShelf()
+                precondition(shelf.add(batch) == count)
+                return shelf.files.count
+            }
+        }
+        let suite = "Brim.Bench." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let shelf = FileShelf()
+        shelf.persistence = defaults
+        precondition(shelf.add(Array(urls.prefix(100))) == 100)
+        await measure("bookmark_edit_100") {
+            precondition(shelf.add([urls[100]]) == 1)
+            shelf.remove(shelf.files.last!)
+            return shelf.files.count
+        }
+        precondition((defaults.array(forKey: FileShelf.storageKey) as? [Data])?.count == 100)
+        let scanner = DownloadScanner(directory: root)
+        let fd = await scanner.openDirectory()
+        precondition(fd >= 0)
+        defer { close(fd) }
+        for i in 0..<50 { try Data([1]).write(to: root.appendingPathComponent("clip-\(i).part")) }
+        let initial = await scanner.read(listDirectory: true)!
+        precondition(initial.running.count == 50)
+        for full in [true, false] {
+            await measure(full ? "download_scan_50" : "download_tick_50") {
+                let result = await scanner.read(listDirectory: full)!
+                precondition(result.running == initial.running && result.finished.isEmpty)
+                return result.running.count
+            }
+        }
+    }
+
+    static func media() async {
+        let keys = ["read", "", ""] + (0..<24).map { "com.apple.Music\n🎵 Song \($0) / Title\nID \($0)" }
+        await measure("encode_100") {
+            var bytes = 0
+            for _ in 0..<100 { bytes += NowPlayingHelper.requestLine(keys)!.count }
+            return bytes
+        }
+        let chunks = [Data(#"{"available":true,"title":"Music","artwork":""#.utf8)]
+            + Array(repeating: Data(repeating: 65, count: 4096), count: 512) + [Data("\"}\n".utf8)]
+        for decode in [false, true] {
+            await measure(decode ? "media_decode_2MiB" : "media_frame_2MiB") {
+                var partial = Data(), reply: Data?, size = 0
+                for chunk in chunks {
+                    NowPlayingHelperLine.consume(chunk, partial: &partial) { line in
+                        guard case .reply(let value) = line else { return }
+                        #if ORIGINAL_BRIM
+                        size = value.utf8.count
+                        if decode { reply = value.data(using: .utf8) }
+                        #else
+                        size = value.count
+                        if decode { reply = value }
+                        #endif
+                    }
+                }
+                precondition(size > 2_097_152 && partial.isEmpty)
+                if decode {
+                    let snapshot = try! JSONDecoder().decode(SystemMediaSnapshot.self, from: reply!)
+                    precondition(snapshot.title == "Music" && snapshot.artwork?.utf8.count == 2_097_152)
+                }
+                return size
+            }
+        }
+    }
+
+    static func windows() async {
+        let frame = CGRect(x: 10, y: 10, width: 800, height: 600)
+        let candidates = (1...300).map { ThumbnailMatch.Candidate(windowID: UInt32($0), pid: 7, title: "Editor", frame: frame) }
+        await measure("match_100_of_300") {
+            var rejected = 0
+            for i in 0..<100 {
+                if ThumbnailMatch.pick(windowID: nil, pid: 7, title: "Editor", frame: frame.offsetBy(dx: CGFloat(i % 5), dy: 0), from: candidates) == nil {
+                    rejected += 1
+                }
+            }
+            precondition(rejected == 100)
+            return rejected
+        }
+        let titles = (0..<200).map { "Proposal \($0) - Budget draft - September" }
+        await measure("search_200") {
+            var matches = 0
+            for query in ["b", "bu", "bud", "budg", "budge", "budget"] {
+                #if ORIGINAL_BRIM
+                matches += titles.filter { SwitcherFilter.matches(query: query, title: $0, app: "TextEdit") }.count
+                #else
+                let filter = SwitcherFilter(query: query)
+                matches += titles.filter { filter.matches(title: $0, app: "TextEdit") }.count
+                #endif
+            }
+            precondition(matches == 1200)
+            return matches
+        }
+    }
+}
