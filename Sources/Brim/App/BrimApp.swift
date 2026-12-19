@@ -148,6 +148,11 @@ final class BrimAppModel {
         preferences.applyAppearance()
         if AppEnvironment.printsLidDiagnostics { login.refresh() }
         apply()
+        if !AppEnvironment.printsLidDiagnostics {
+            notch.prepareFirstOpening { [weak self] in
+                self?.settingsWindow?.isVisible != true && self?.scaleWindow?.isVisible != true
+            }
+        }
     }
 
     /// Observation fires before the first write. Compare the finished preset
