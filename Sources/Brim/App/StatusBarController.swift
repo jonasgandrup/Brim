@@ -14,10 +14,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         guard let button = item.button, let window = button.window else { return nil }
         return window.convertToScreen(button.convert(button.bounds, to: nil))
     }
-    var menuTitles: [String] {
-        menu.update()
-        return menu.items.filter { !$0.isSeparatorItem }.map(\.title)
-    }
+    var menuTitles: [String] { menu.items.filter { !$0.isSeparatorItem }.map(\.title) }
     #endif
 
     init(model: BrimAppModel) {
@@ -47,9 +44,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
         menu.autoenablesItems = false
         menu.delegate = self
-        // AppKit asks menuNeedsUpdate for the current items when the menu
-        // opens. Loading all of its symbols before first display is redundant.
         item.menu = menu
+        rebuildMenu()
         installApplicationMenu()
         observeStatus()
     }
