@@ -65,6 +65,14 @@ OPENINGS = ("startup-only", "essentials-first", "island-first", "settings-first"
 MODES = ("suite", *OPENINGS, "idle", "island-memory")
 
 
+def selected_modes(mode, lid=False):
+    if mode == "openings":
+        return OPENINGS
+    if mode:
+        return (mode,)
+    return (*MODES, "lid-only") if lid else MODES
+
+
 def repetitions(mode, rounds):
     if mode in ("idle", "lid-only", "island-memory"):
         return rounds
@@ -114,7 +122,7 @@ def main():
     parser.add_argument("--base", default="6614fd540579be5788b322b034bc3264c546cc35")
     parser.add_argument("--rounds", type=int, default=4)
     scope = parser.add_mutually_exclusive_group()
-    scope.add_argument("--mode", choices=MODES, help="rerun only this comparison against the selected base")
+    scope.add_argument("--mode", choices=(*MODES, "openings"), help="compare a single workload or all startup and opening paths")
     scope.add_argument("--lid", action="store_true", help="also measure Lid Fold on a compatible laptop")
     parser.add_argument("--output", type=Path, default=REPO / "dist/performance.json")
     args = parser.parse_args()
@@ -128,9 +136,7 @@ def main():
             sha = subprocess.check_output(["git", "rev-parse", "--verify", ref + "^{commit}"],
                                           cwd=REPO, text=True).strip()
             apps[label] = compare["build"](Path(temp) / label, sha, isolated=True)
-        modes = (args.mode,) if args.mode else MODES
-        if args.lid:
-            modes += ("lid-only",)
+        modes = selected_modes(args.mode, args.lid)
         summary, failures = measure(apps, args.rounds, modes, args.output)
         print(json.dumps(summary, indent=2))
         if failures:

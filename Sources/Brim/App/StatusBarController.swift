@@ -152,7 +152,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         let center = NotificationCenter.default
         center.removeObserver(self, name: NSApplication.willBecomeActiveNotification, object: nil)
         center.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
-        installApplicationMenu()
         let main = NSMenu()
         let application = NSMenu()
         let root = NSMenuItem(title: "Brim", action: nil, keyEquivalent: "")

@@ -1,5 +1,5 @@
 import unittest
-from regression import LIMITS, MODES, evaluate, repetitions
+from regression import LIMITS, MODES, evaluate, repetitions, selected_modes
 
 
 class ComparisonTests(unittest.TestCase):
@@ -26,6 +26,13 @@ class ComparisonTests(unittest.TestCase):
             metric = ("essentials-first", name)
             _, flags = self.results(metric, [100, 105], [155, 150])
             self.assertEqual(flags, ["/".join(metric)])
+
+    def test_openings_reuses_one_build_pair_and_excludes_long_idle_runs(self):
+        self.assertEqual(selected_modes("openings"), ("startup-only", "essentials-first", "island-first",
+                                                      "settings-first", "player-first", "hover-first"))
+        self.assertEqual(selected_modes("idle"), ("idle",))
+        self.assertEqual(selected_modes(None), MODES)
+        self.assertEqual(selected_modes(None, lid=True), (*MODES, "lid-only"))
 
     def test_idle_noise(self):
         _, flags = self.results(("idle", "settled_cpu_pct"), [0, 0], [0.01, 0.03])

@@ -10,7 +10,6 @@ struct IslandView: View {
     }
     static func prepareTypes() { _ = preparation }
 
-
     let controller: NotchController
     let preferences: Preferences
     let status: SystemStatus
