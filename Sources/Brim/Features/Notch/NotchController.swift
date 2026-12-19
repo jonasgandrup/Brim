@@ -254,7 +254,9 @@ final class NotchController {
         configureShelfPersistence(preferences.keepShelf)
         startObservingActivities()
         updateInteraction(scheduleHover: false)
-        if panel != nil, preferences.openWhenIdle, !windowHost.hasContent, !ProcessInfo.processInfo.isLowPowerModeEnabled {
+        // The menu and keyboard shortcut can open the same view even when
+        // hovering over an idle notch is disabled (the Essentials preset).
+        if panel != nil, !windowHost.hasContent, !ProcessInfo.processInfo.isLowPowerModeEnabled {
             IslandView.prepareTypes()
         }
     }
