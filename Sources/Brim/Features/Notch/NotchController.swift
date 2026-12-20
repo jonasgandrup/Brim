@@ -62,7 +62,6 @@ final class NotchController {
 
     private let screenshots = ScreenshotWatcher()
     private let windowHost = IslandWindowHost()
-    private let firstOpening = MainActorDelay()
     var layout: IslandLayout { windowHost.layout }
     var panel: NSPanel? { windowHost.panel }
     var displayFrame: CGRect? { windowHost.displayFrame }
@@ -454,7 +453,6 @@ final class NotchController {
         bluetooth.stop(); moments.stop(); activities.clear()
         toolRequests.cancel()
         swipe.begin(over: nil)
-        firstOpening.cancel()
         windowHost.detach()
         shelf.actions.closePreview()
         systemMenuDepth = 0
@@ -498,7 +496,6 @@ final class NotchController {
     /// and initial activity state have been configured.
     private func attachDisplay() {
         swipe.begin(over: nil)
-        firstOpening.cancel()
         windowHost.detach()
         dwell.cancelOpening(); dwell.left()
         pointer.reset()
@@ -513,8 +510,7 @@ final class NotchController {
     /// A single opportunity after launch to establish the closed shape. Skip
     /// active windows and never start the pane, playback controls or clock here.
     func prepareFirstOpening(when idle: @escaping @MainActor () -> Bool) {
-        guard panel != nil, !windowHost.hasContent else { return }
-        firstOpening.schedule(after: .milliseconds(250)) { [weak self] in
+        windowHost.prepareFirstOpening { [weak self] in
             guard let self, idle(), !ProcessInfo.processInfo.isLowPowerModeEnabled,
                   self.systemMenuDepth == 0, !self.pointerInside, !self.paneMounted,
                   !self.fileDragActive, self.presentation == .hidden else { return }
@@ -526,18 +522,17 @@ final class NotchController {
     func prepareIslandSurface() {
         guard availability == .ready, panel != nil else { return }
         mountIslandIfNeeded()
+        windowHost.scheduleEviction()
     }
 
     func discardIdleSurface() {
         guard !expanded, !paneMounted, !pointerInside, !transitioning,
               !fileDragActive, presentation == .hidden else { return }
-        firstOpening.cancel()
         windowHost.discardHiddenContent()
     }
 
     private func mountIslandIfNeeded() {
         guard !windowHost.hasContent, let preferences, let status, let media else { return }
-        firstOpening.cancel()
         windowHost.mount(edge: pointer.edge) {
             IslandView(controller: self, preferences: preferences, status: status, media: media)
         }

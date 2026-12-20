@@ -12,12 +12,14 @@ private final class IslandHostingView: NSHostingView<IslandView> {
     private(set) var layout = IslandLayout(cutoutWidth: 190, menuBarHeight: 32, hasHardwareNotch: true)
     private(set) var panel: NSPanel?
     private(set) var displayFrame: CGRect?
-    private let eviction = MainActorDelay()
+    private let eviction = HiddenContentRelease()
+    private let firstOpening = MainActorDelay()
     private let idleHide = MainActorDelay()
     @ObservationIgnored private(set) var hasContent = false
     @ObservationIgnored private var panelKeyObserver: NSObjectProtocol?
 
     func detach() {
+        firstOpening.cancel()
         eviction.cancel()
         idleHide.cancel()
         if let panelKeyObserver { NotificationCenter.default.removeObserver(panelKeyObserver) }
@@ -63,10 +65,16 @@ private final class IslandHostingView: NSHostingView<IslandView> {
         }
     }
 
-    /// Keep a stable panel for geometry and pointer routing, but don't build a
-    /// SwiftUI tree for an island that has never been displayed on this screen.
+    /// One delayed opportunity per app launch. Any real mount or display
+    /// change supersedes it, even if the user immediately closes again.
+    func prepareFirstOpening(_ prepare: @escaping @MainActor () -> Void) {
+        guard panel != nil, !hasContent, !firstOpening.pending else { return }
+        firstOpening.schedule(after: .milliseconds(250), perform: prepare)
+    }
+
     func mount(edge: PointerEdge?, content: () -> IslandView) {
         guard !hasContent, let panel, let displayFrame else { return }
+        firstOpening.cancel()
         hasContent = true
         let hosting = IslandHostingView(rootView: content())
         // SwiftUI's intrinsic minimum must not enlarge the collapsed NSPanel.
@@ -79,18 +87,19 @@ private final class IslandHostingView: NSHostingView<IslandView> {
         let frame = layout.panelFrame(on: displayFrame)
         if panel.frame != frame { panel.setFrame(frame, display: false) }
         hosting.layoutSubtreeIfNeeded()
-        // A hover may be cancelled before the panel ever becomes visible.
-        if !panel.isVisible { scheduleEviction() }
     }
 
-    private func scheduleEviction() {
-        guard hasContent, !eviction.pending else { return }
+    /// Direct opens will show the panel immediately. Only speculative mounts
+    /// and panels that actually left the screen need an eviction deadline.
+    func scheduleEviction() {
+        guard hasContent, panel?.isVisible == false, !eviction.pending else { return }
         eviction.schedule(after: .seconds(15)) { [weak self] in self?.discardHiddenContent() }
     }
 
     /// Release only the view tree. Keep the screen geometry, pointer
     /// routing and key observer so a later interaction can mount it again.
     func discardHiddenContent() {
+        firstOpening.cancel()
         guard hasContent, let panel, !panel.isVisible else { return }
         eviction.cancel()
         panel.contentView = nil

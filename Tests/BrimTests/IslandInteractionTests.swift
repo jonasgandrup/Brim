@@ -443,3 +443,45 @@ private struct PlayerLayout: View {
     current.onOutputChange(output)
     #expect(island.hud == nil && !island.hudExpiry.pending)
 }
+
+@Test @MainActor func hiddenContentReleaseCanBeCancelledOrRearmedFromACallback() {
+    let eviction = HiddenContentRelease()
+    var seen: [Int] = []
+    eviction.schedule(after: .seconds(60)) { seen.append(0) }
+    eviction.cancel()
+    eviction.releaseNow()
+    #expect(seen.isEmpty && !eviction.pending)
+
+    eviction.schedule(after: .seconds(60)) {
+        seen.append(1)
+        eviction.schedule(after: .seconds(60)) { seen.append(2) }
+    }
+    eviction.releaseNow()
+    #expect(seen == [1] && eviction.pending)
+    eviction.releaseNow()
+    eviction.releaseNow()
+    #expect(seen == [1, 2] && !eviction.pending)
+}
+
+@Test @MainActor func openingBeforePreparationNeverReplacesTheLiveHost() async throws {
+    _ = NSApplication.shared
+    guard !NSScreen.screens.isEmpty else { return }
+    let suite = "BrimEarlyOpening.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let preferences = Preferences(defaults: defaults)
+    preferences.showOnExternal = true
+    preferences.bluetoothBatteries = false
+    let island = NotchController()
+    let media = MediaService(defaults: defaults)
+    defer { island.stop(); media.stop() }
+    island.previewPointer = CGPoint(x: -9999, y: -9999)
+    island.start(preferences: preferences, status: SystemStatus(), media: media)
+    island.prepareFirstOpening { Issue.record("Preparation survived first opening"); return true }
+    island.setExpanded(true)
+    let view = try #require(island.panel?.contentView)
+    try await Task.sleep(for: .milliseconds(350))
+    #expect(island.panel?.contentView === view && island.paneMounted && island.expanded)
+    island.rebuild()
+    #expect(!island.paneMounted && !island.expanded && island.panel?.isVisible == false)
+}
