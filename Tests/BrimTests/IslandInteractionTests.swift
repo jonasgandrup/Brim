@@ -357,20 +357,22 @@ private struct PlayerLayout: View {
 }
 
 @Test @MainActor func islandNotificationsStopAndRestartWithoutDuplicatingMenuEvents() {
+    // Synthetic menu closes must not collapse islands in parallel tests.
+    let menuCenter = NotificationCenter()
     let events = IslandNotifications()
     var deltas: [Int] = []
     func start() {
-        events.start { event in
+        events.start(menuCenter: menuCenter) { event in
             if case .menuDepthChanged(let delta) = event { deltas.append(delta) }
         }
     }
     start()
     start()
-    NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: nil)
+    menuCenter.post(name: NSMenu.didBeginTrackingNotification, object: nil)
     events.stop()
-    NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: nil)
+    menuCenter.post(name: NSMenu.didEndTrackingNotification, object: nil)
     start()
-    NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: nil)
+    menuCenter.post(name: NSMenu.didEndTrackingNotification, object: nil)
     events.stop()
     #expect(deltas == [1, -1])
 }

@@ -15,7 +15,7 @@ import AppKit
     private var generation = 0
     var active: Bool { !registrations.isEmpty }
 
-    func start(receive: @escaping @MainActor @Sendable (Event) -> Void) {
+    func start(menuCenter: NotificationCenter = .default, receive: @escaping @MainActor @Sendable (Event) -> Void) {
         guard !active else { return }
         let session = generation
         let post: @Sendable (Event) -> Void = { [weak self] event in
@@ -25,7 +25,7 @@ import AppKit
             }
         }
         for (name, delta) in [(NSMenu.didBeginTrackingNotification, 1), (NSMenu.didEndTrackingNotification, -1)] {
-            observe(.default, name) { [weak self] _ in
+            observe(menuCenter, name) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard self?.generation == session else { return }
                     receive(.menuDepthChanged(delta))
