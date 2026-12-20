@@ -10,13 +10,13 @@ Brim is a small native Mac app that lives around your camera. Music, timers, cha
 
 It has no accounts and no cloud, and it asks for a permission only when a feature you turned on needs it.
 
-## What’s new in Brim 0.4.3
+## What’s new in Brim 0.4.4
 
-Brim starts faster and prepares the island as you hover. Large file drops run in the background, window search reuses work as you type, and the media helper can sleep when your Mac is quiet.
+The island opens faster the first time you use it. Brim prepares it once after launch and releases the view after five seconds if you haven’t opened it. It skips this step in Low Power Mode.
 
-You can now check for updates in **Settings → General → Software Update**. Daily checks are optional.
+Dropping the same files back onto a large shelf is faster. Window search also handles titles with punctuation like em dashes more quickly.
 
-[Get Brim](#get-brim) · [Release notes](https://github.com/jonasgandrup/Brim/releases/tag/v0.4.3)
+[Get Brim](#get-brim) · [Release notes](https://github.com/jonasgandrup/Brim/releases/tag/v0.4.4)
 
 ## Around the notch
 
@@ -127,13 +127,15 @@ Brim runs on Apple Silicon Macs with macOS 14 or later. On displays without a no
 
 **Before you download**
 
-Brim 0.4.3 uses a local signature and has not been notarized by Apple. macOS may warn that it can’t verify Brim or prevent it from opening. [Learn about these alerts from Apple](https://support.apple.com/en-us/102445).
+Brim 0.4.4 uses a local signature and has not been notarized by Apple. macOS may warn that it can’t verify Brim or prevent it from opening. [Learn about these alerts from Apple](https://support.apple.com/en-us/102445).
 
-**[Download Brim 0.4.3 for Mac](https://github.com/jonasgandrup/Brim/releases/download/v0.4.3/Brim-0.4.3.dmg)**
+**[Download Brim 0.4.4 for Mac](https://github.com/jonasgandrup/Brim/releases/download/v0.4.4/Brim-0.4.4.dmg)**
 
 1. Quit Brim from the menu bar if it’s running.
 2. Open the disk image and drag Brim to Applications. If you’re updating, choose **Replace**.
 3. Eject the disk image and open Brim from Applications.
+
+Already using Brim? Check for updates in **Settings → General → Software Update**. Daily checks are optional.
 
 Prefer to build it yourself? You only need Apple's free Command Line Tools:
 
