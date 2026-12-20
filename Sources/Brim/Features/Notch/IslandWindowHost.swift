@@ -91,9 +91,12 @@ private final class IslandHostingView: NSHostingView<IslandView> {
 
     /// Direct opens will show the panel immediately. Only speculative mounts
     /// and panels that actually left the screen need an eviction deadline.
-    func scheduleEviction() {
+    func scheduleEviction(unusedLaunch: Bool = false) {
         guard hasContent, panel?.isVisible == false, !eviction.pending else { return }
-        eviction.schedule(after: .seconds(15)) { [weak self] in self?.discardHiddenContent() }
+        // Give an unused launch host only one menu-opening interval. A pane
+        // the user actually opened gets the longer quick-reopen grace period.
+        let delay: Duration = unusedLaunch ? .seconds(5) : .seconds(15)
+        eviction.schedule(after: delay) { [weak self] in self?.discardHiddenContent() }
     }
 
     /// Release only the view tree. Keep the screen geometry, pointer

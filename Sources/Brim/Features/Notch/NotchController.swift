@@ -513,8 +513,9 @@ final class NotchController {
         windowHost.prepareFirstOpening { [weak self] in
             guard let self, idle(), !ProcessInfo.processInfo.isLowPowerModeEnabled,
                   self.systemMenuDepth == 0, !self.pointerInside, !self.paneMounted,
-                  !self.fileDragActive, self.presentation == .hidden else { return }
-            self.prepareIslandSurface()
+                  !self.fileDragActive, self.availability == .ready, self.presentation == .hidden else { return }
+            self.mountIslandIfNeeded()
+            self.windowHost.scheduleEviction(unusedLaunch: true)
         }
     }
 
