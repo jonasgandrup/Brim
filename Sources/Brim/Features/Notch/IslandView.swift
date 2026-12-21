@@ -4,7 +4,12 @@ struct IslandView: View {
     /// Resolve generic SwiftUI type metadata once on a worker. No view
     /// instances, AppKit calls or live pane subscriptions are needed.
     private static let preparation = Task.detached(priority: .utility) {
-        [IslandView.Body.self, CompactIsland.Body.self, IslandPane.Body.self,
+        // Resolve localized date patterns alongside the view metadata, without
+        // constructing or retaining an offscreen TimelineView at startup.
+        let now = Date()
+        _ = now.formatted(.dateTime.hour().minute())
+        _ = now.formatted(.dateTime.weekday(.wide).month(.wide).day())
+        return [IslandView.Body.self, CompactIsland.Body.self, IslandPane.Body.self,
          IslandSections.Body.self, IslandTabBar.Body.self, IslandPaneContent.Body.self,
          IslandOverview.Body.self, NowPlayingPane.Body.self] as [Any.Type]
     }

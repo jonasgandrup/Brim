@@ -320,23 +320,29 @@ final class MediaService {
         return await snapshot
     }
 
-    /// A remote or muted player may publish without starting local audio.
-    /// Check once on demand when opening a previously idle overview.
+    /// A muted or remote player may publish without starting local audio.
+    /// Keep native observers armed, but let the bridge use its one-shot path
+    /// until a session or an actual playback notification needs a listener.
     func checkIdleSession() {
-        guard monitor?.listening == false, source == nil else { return }
-        refresh()
+        guard source == nil, pinnedPlayer == nil, monitor?.canProbe(at: .now) == true else { return }
+        refresh(idleProbe: true)
     }
 
-    func refresh() {
+    func refresh() { refresh(idleProbe: false) }
+
+    private func refresh(idleProbe: Bool) {
         guard !refreshing, !commandPending else { return }
         let session = generation
         let selection = selectionRevision
         reads.start { [weak self] in
             await self?.refreshSession(session, selection)
         } completed: { [weak self] in
+            if idleProbe { self?.monitor?.probed(at: .now) }
             self?.activityChanged()
         }
-        activityChanged()
+        // A probe that finds a player starts listening on completion. Native
+        // notifications during the read still wake the listener immediately.
+        if !idleProbe { activityChanged() }
     }
 
     private func refreshSession(_ currentGeneration: Int, _ selection: Int) async {

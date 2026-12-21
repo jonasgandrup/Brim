@@ -530,14 +530,13 @@ final class NotchController {
         }
         windowHost.attach(to: screen) { [weak self] in self?.keys.stop() }
     }
-    /// Establish the closed shape and measure the idle overview offscreen.
-    /// No playback controls, player checks or interactive panes start here.
+    /// Establish only the closed shape. Building the entire overview here
+    /// spends CPU and holds font caches even if the user never opens it.
     func prepareFirstOpening(when idle: @escaping @MainActor () -> Bool) {
         windowHost.prepareFirstOpening { [weak self] in
             guard let self, idle(), !ProcessInfo.processInfo.isLowPowerModeEnabled,
                   self.systemMenuDepth == 0, !self.pointerInside, !self.paneMounted,
                   !self.fileDragActive, self.availability == .ready, self.presentation == .hidden else { return }
-            self.windowHost.keepsOverview = self.canKeepOverview
             self.mountIslandIfNeeded()
             self.windowHost.scheduleEviction(unusedLaunch: true)
         }

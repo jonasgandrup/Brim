@@ -143,6 +143,15 @@ import AppKit
         try await Task.sleep(for: .milliseconds(500))
         let expand = expandIsland(model)
         signal("INTERACTIONS \(first) \(reopen) \(later) \(expand)")
+        // Sample real media discovery separately from the fixed empty session.
+        try await Task.sleep(for: .seconds(1))
+        guard model.notch.expanded else { signal("INTERRUPTED live_open"); return }
+        signal("FOOTPRINT live_open")
+        try await Task.sleep(for: .milliseconds(250))
+        model.notch.setExpanded(false)
+        try await Task.sleep(for: .milliseconds(800))
+        signal("FOOTPRINT live_closed")
+        try await Task.sleep(for: .milliseconds(250))
     }
 
     /// Time each direction through the display request. Leave the app running

@@ -1,4 +1,7 @@
+from pathlib import Path
+import runpy
 import unittest
+from unittest.mock import patch
 from regression import LIMITS, MODES, evaluate, repetitions, selected_modes
 
 
@@ -60,10 +63,38 @@ class ComparisonTests(unittest.TestCase):
     def test_transition_and_launch_costs_are_checked_separately(self):
         for metric in [("startup-only", "launch_cpu_ms"),
                        *(("island-memory", key) for key in ("reopen_display_ms", "close_display_ms",
-                         "seven_cycles_cpu_ms", "interrupted_cpu_ms", "open_app_MiB", "closed_app_MiB"))]:
+                         "seven_cycles_cpu_ms", "interrupted_cpu_ms", "lifetime_cpu_ms", "open_app_MiB", "closed_app_MiB"))]:
             with self.subTest(metric=metric):
                 _, flags = self.results(metric, [100, 105], [300, 310])
                 self.assertEqual(flags, ["/".join(metric)])
+
+    def test_mac_transition_signals_and_footprint_phases(self):
+        comparison = runpy.run_path(str(Path(__file__).with_name("compare-mac.py")))
+        signals = [
+            "BACKGROUND_READY", "IDLE before_open 0 8", "DISPLAYED 28", "ISLAND_FIRST 25",
+            "TRANSITION_GAP 18", "FOOTPRINT open", "TRANSITIONS 4.5 2 321 423",
+            "FOOTPRINT closed", "IDLE after_eviction 0.008 8", "LIFETIME_CPU 996",
+        ]
+        phases = []
+        def observe(pid, phase, row):
+            phases.append(phase)
+            row[phase + "_app_MiB"] = 20 + len(phases)
+
+        with patch("subprocess.Popen") as popen, patch("subprocess.check_output", return_value="42 1 26624"):
+            process = popen.return_value.__enter__.return_value
+            process.pid = 42
+            process.wait.return_value = 0
+            process.stdout = signals
+            row = comparison["background"]("Brim", "island-memory", observe=observe)
+            self.assertEqual(phases, ["before_open", "open", "closed", "after_eviction"])
+            self.assertEqual([row["open_app_MiB"], row["closed_app_MiB"]], [22, 23])
+            self.assertEqual([row["reopen_display_ms"], row["close_display_ms"]], [4.5, 2])
+            self.assertEqual([row["seven_cycles_cpu_ms"], row["interrupted_cpu_ms"]], [321, 423])
+            self.assertEqual(row["lifetime_cpu_ms"], 996)
+            self.assertEqual(row["after_eviction_cpu_pct"], 0.1)
+            process.stdout = signals[:-1]
+            with self.assertRaisesRegex(RuntimeError, "Incomplete"):
+                comparison["background"]("Brim", "island-memory", observe=observe)
 
     def test_large_shelf_and_bookmark_regressions(self):
         for name in ("shelf_add_1000", "shelf_select_20_of_1000", "bookmark_edit_100"):

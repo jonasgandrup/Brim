@@ -9,6 +9,8 @@ import AppKit
     private var native: [NSObjectProtocol] = []
     private var audio: Task<Void, Never>?
     private let retirement = MainActorDelay()
+    private static let grace: Duration = .seconds(2)
+    private var nextProbe: ContinuousClock.Instant?
     private var output: Bool?
     private var busy = true
     private(set) var listening = false
@@ -43,6 +45,16 @@ import AppKit
         }
     }
 
+    // Match the existing listener retirement interval. A quick reopen
+    // should not launch a second probe if the first found silence.
+    func canProbe(at now: ContinuousClock.Instant) -> Bool {
+        !listening && (nextProbe.map { now >= $0 } ?? true)
+    }
+
+    func probed(at now: ContinuousClock.Instant) {
+        nextProbe = now + Self.grace
+    }
+
     func setBusy(_ value: Bool) {
         busy = value
         reconcile()
@@ -57,7 +69,7 @@ import AppKit
             return
         }
         guard listening, !retirement.pending else { return }
-        retirement.schedule(after: .seconds(2)) { [weak self] in
+        retirement.schedule(after: Self.grace) { [weak self] in
             guard let self else { return }
             self.listening = false
             NowPlayingHelper.shared.stop()
@@ -65,6 +77,7 @@ import AppKit
     }
 
     private func listen() {
+        nextProbe = nil
         listening = true
         NowPlayingHelper.shared.keepListening(inBackground: true)
     }

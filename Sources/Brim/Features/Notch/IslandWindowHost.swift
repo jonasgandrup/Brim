@@ -13,8 +13,8 @@ private final class IslandHostingView: NSHostingView<IslandView> {
     private(set) var layout = IslandLayout(cutoutWidth: 190, menuBarHeight: 32, hasHardwareNotch: true)
     private(set) var panel: NSPanel?
     private(set) var displayFrame: CGRect?
-    // A speculative mount or a recent close can reuse the measured idle
-    // overview only for the lifetime of the existing offscreen host.
+    // Reuse a recently closed idle overview only for the lifetime of the
+    // existing offscreen host. Never create it just to populate the cache.
     var keepsOverview = false
     private let eviction = HiddenContentRelease()
     private let firstOpening = MainActorDelay()

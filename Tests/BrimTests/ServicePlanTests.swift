@@ -39,3 +39,12 @@ import Testing
     #expect(!MediaSessionMonitor.maySleep(output: true, busy: true))
     #expect(!MediaSessionMonitor.maySleep(output: nil, busy: true))
 }
+
+@Test @MainActor func idleMediaChecksCoalesceThroughTheListenerGracePeriod() {
+    let monitor = MediaSessionMonitor()
+    let start = ContinuousClock.now
+    #expect(monitor.canProbe(at: start))
+    monitor.probed(at: start)
+    #expect(!monitor.canProbe(at: start + .milliseconds(1999)))
+    #expect(monitor.canProbe(at: start + .seconds(2)))
+}
