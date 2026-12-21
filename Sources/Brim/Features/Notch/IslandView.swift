@@ -39,8 +39,8 @@ struct IslandView: View {
         }
     }
     var body: some View {
-        // A single render pass uses one presentation and one shape for the
-        // background, clip and hit target. Activity state can be expensive to read.
+        // The clip gives the solid background its shape. Use that same
+        // geometry for hit testing without drawing a second animated path.
         let layout = controller.layout
         let activities = controller.compactActivities
         let mode = controller.resolvePresentation(activities)
@@ -60,8 +60,10 @@ struct IslandView: View {
                 // Keep the reveal modifier alive while the pane is absent so
                 // the first insertion follows the same spring as a reopen.
                 ZStack(alignment: .top) {
-                    if controller.paneMounted || controller.preparingOverview || controller.feedback != nil || controller.dropTargeted {
-                        IslandPane(controller: controller, preferences: preferences, status: status, media: media)
+                    let content = controller.paneMounted || controller.preparingOverview
+                    if content || controller.feedback != nil || controller.dropTargeted {
+                        IslandPane(controller: controller, preferences: preferences, status: status, media: media,
+                                   width: layout.size(for: expansion).width, notice: controller.showsNotice, showsContent: content)
                             .transition(.identity)
                     }
                 }
@@ -71,7 +73,7 @@ struct IslandView: View {
                 .accessibilityHidden(!controller.expanded)
             }
             .overlay(alignment: .topLeading) { playerArtwork(width: size.width, compact: mode == .compact && controller.hud == nil && activities.primary == .media) }
-        .background { IslandGlass(shape: surface) }
+        .background { IslandGlass() }
         .clipShape(surface)
         // The island's own shape takes clicks; set before the activity bubble, which sits outside it and has its own.
         .contentShape(surface)
@@ -138,10 +140,13 @@ private struct IslandPane: View {
     let status: SystemStatus
     let media: MediaService
 
+    // Height and reveal progress change during a transition. Neither changes
+    // the content's width or requires rebuilding the entire measured pane.
+    let width: CGFloat
+    let notice: Bool
+    let showsContent: Bool
+
     var body: some View {
-        let layout = controller.layout
-        let notice = controller.showsNotice
-        let width = layout.size(for: controller.expansion).width
         expandedPane
             .fixedSize(horizontal: false, vertical: !notice && controller.paneFitsContent)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
@@ -149,19 +154,18 @@ private struct IslandPane: View {
             }
             .frame(width: width - 2 * IslandLayout.paneInset,
                    height: notice ? IslandLayout.noticeContentHeight : IslandLayout.paneMaxHeight, alignment: .top)
-            .padding(.top, layout.headerHeight + IslandLayout.paneTopGap)
+            .padding(.top, controller.layout.headerHeight + IslandLayout.paneTopGap)
     }
 
     private var expandedPane: some View {
         VStack(spacing: IslandLayout.tabGap) {
-            if (controller.paneMounted || controller.preparingOverview) && controller.feedback == nil {
-                IslandSections(controller: controller, preferences: preferences)
-                    .modifier(IslandReveal(progress: controller.expanded ? 1 : 0, start: 0.88))
+            if showsContent && controller.feedback == nil {
+                RevealingSections(controller: controller, preferences: preferences)
             }
             if let feedback = controller.feedback { feedbackContent(feedback) }
             else if controller.dropTargeted && controller.dropIsFiles && controller.airDropAvailable {
                 DropZonesView(zone: controller.dropZone).frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if controller.paneMounted || controller.preparingOverview {
+            } else if showsContent {
                 IslandPaneContent(controller: controller, preferences: preferences, status: status, media: media)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .opacity(controller.paneOpacity)
@@ -205,8 +209,18 @@ private struct IslandPane: View {
     }
 }
 
-/// Keep the animated reveal outside these views. Only changes to the sections
-/// or their content need new labels, action closures and pane views.
+/// Observe expansion here so a reversal updates the reveal independently
+/// of the labels and action closures in IslandSections.
+private struct RevealingSections: View {
+    let controller: NotchController
+    let preferences: Preferences
+
+    var body: some View {
+        IslandSections(controller: controller, preferences: preferences)
+            .modifier(IslandReveal(progress: controller.expanded ? 1 : 0, start: 0.88))
+    }
+}
+
 private struct IslandSections: View {
     let controller: NotchController
     let preferences: Preferences

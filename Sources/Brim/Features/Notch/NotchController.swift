@@ -584,7 +584,7 @@ final class NotchController {
         }
         // A section that was turned off can't be opened; go to what's happening instead.
         if value && !shows(selectedTab) { selectedTab = contextTab() }
-        if !value { dwell.spend() } else { activityLifecycle.dismissal.reset() }
+        if !value { dwell.spend() } else if activitiesDismissed { activityLifecycle.dismissal.reset() }
         quickOpen = value && fastApproach
         expanded = value
         updateInteraction(scheduleHover: false)

@@ -271,6 +271,7 @@ private struct PlayerLayout: View {
     let island = NotchController()
     let media = MediaService(defaults: defaults)
     defer { island.stop(); media.stop() }
+    island.previewPointer = CGPoint(x: -9999, y: -9999)
     func configure() { island.start(preferences: preferences, status: SystemStatus(), media: media) }
     configure()
     #expect(island.globalMouseEvents.isEmpty)
@@ -280,7 +281,10 @@ private struct PlayerLayout: View {
     #expect(island.globalMouseEvents == [.leftMouseDown])
     island.setExpanded(true)
     #expect(island.globalMouseEvents.contains(.rightMouseDown))
+    #expect(island.globalMouseEvents.contains(.mouseMoved))
     #expect(!island.globalMouseEvents.contains(.leftMouseDragged))
+    island.setExpanded(false)
+    #expect(island.globalMouseEvents == [.leftMouseDown])
     preferences.showFiles = true
     configure()
     #expect(island.globalMouseEvents.contains(.leftMouseDragged))
@@ -323,6 +327,11 @@ private struct PlayerLayout: View {
     #expect(panel.frame == frame)
     island.setExpanded(false)
     try await Task.sleep(for: .milliseconds(750))
+    #expect(!island.paneMounted && !island.tracksPointerContinuously && !panel.isVisible)
+    if !ProcessInfo.processInfo.isLowPowerModeEnabled {
+        #expect(island.preparingOverview)
+    }
+    #expect(panel.contentView === content)
     island.discardIdleSurface()
     #expect(panel.contentView == nil && !panel.isVisible)
     #expect(!island.paneMounted && !island.preparingOverview)

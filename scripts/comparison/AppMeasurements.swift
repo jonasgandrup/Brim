@@ -100,6 +100,7 @@ import AppKit
             signal("TRANSITION_GAP \(Double(worstGap) / 1e6)")
             try await settledTransitions(model.notch, interruptedCPU: interruptedCPU)
             try await idle("after_eviction", model: model, settle: .seconds(17))
+            signal("LIFETIME_CPU \(cpuSeconds() * 1000)")
             guard model.notch.panel?.contentView == nil else { signal("INTERRUPTED eviction"); return }
             return
         }

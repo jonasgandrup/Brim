@@ -29,6 +29,7 @@ LIMITS = {
     ("island-memory", "close_display_ms"): (0.25, 2),
     ("island-memory", "seven_cycles_cpu_ms"): (0.20, 50),
     ("island-memory", "interrupted_cpu_ms"): (0.20, 50),
+    ("island-memory", "lifetime_cpu_ms"): (0.15, 75),
     ("island-memory", "open_app_MiB"): (0.10, 3),
     ("island-memory", "closed_app_MiB"): (0.10, 3),
     ("island-memory", "transition_gap_ms"): (0.35, 18),
