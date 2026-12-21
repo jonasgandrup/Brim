@@ -487,3 +487,42 @@ private struct PlayerLayout: View {
     island.rebuild()
     #expect(!island.paneMounted && !island.expanded && island.panel?.isVisible == false)
 }
+
+@Test @MainActor func openPointerHitsFollowImmediateGeometryAndVisibilityChanges() throws {
+    _ = NSApplication.shared
+    guard !NSScreen.screens.isEmpty else { return }
+    let suite = "BrimHits.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let preferences = Preferences(defaults: defaults)
+    preferences.showOnExternal = true
+    preferences.notchEnabled = true
+    preferences.openWhenIdle = false
+    preferences.bluetoothBatteries = false
+    let island = NotchController()
+    let media = MediaService(defaults: defaults)
+    defer { island.stop(); media.stop() }
+    island.previewPointer = CGPoint(x: -9999, y: -9999)
+    island.start(preferences: preferences, status: SystemStatus(), media: media)
+    island.selectedTab = .transfers
+    island.setExpanded(true)
+    island.receivePaneHeight(170)
+    let frame = try #require(island.surfaceFrame)
+    let low = CGPoint(x: frame.midX, y: frame.minY + 10)
+    let side = CGPoint(x: frame.maxX - 10, y: frame.maxY - 40)
+    #expect(island.containsPointer(low))
+    #expect(island.containsPointer(side))
+    island.receivePaneHeight(60)
+    #expect(!island.containsPointer(low))
+    #expect(island.containsPointer(side))
+    island.transfers.beginAirDropSend(count: 1)
+    #expect(!island.containsPointer(side))
+    island.transfers.cancelAirDropSend()
+    #expect(island.containsPointer(side))
+    island.suspended = true
+    #expect(!island.containsPointer(side))
+    island.suspended = false
+    #expect(island.containsPointer(side))
+    island.setExpanded(false)
+    #expect(!island.containsPointer(side))
+}

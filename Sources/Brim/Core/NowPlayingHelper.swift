@@ -116,9 +116,16 @@ final class NowPlayingHelper: @unchecked Sendable {
         encoder.outputFormatting = .withoutEscapingSlashes
         return try? encoder.encode(arguments)
     }
+    struct ReadLine {
+        mutating func encode(_ arguments: [String]) -> Data? {
+            guard var line = NowPlayingHelper.requestLine(arguments) else { return nil }
+            line.append(0x0A)
+            return line
+        }
+    }
     func read(_ arguments: [String]) async -> Data? {
-        guard !Task.isCancelled, var line = Self.requestLine(arguments) else { return nil }
-        line.append(0x0A)
+        var encoder = ReadLine()
+        guard !Task.isCancelled, let line = encoder.encode(arguments) else { return nil }
         return await withCheckedContinuation { continuation in
             let queued = lock.withLock {
                 guard let input = launchIfNeededLocked() else { return false }

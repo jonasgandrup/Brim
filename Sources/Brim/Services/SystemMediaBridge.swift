@@ -11,9 +11,7 @@ struct MediaTimeline: Sendable {
         return min(duration, max(0, position + max(0, date.timeIntervalSince(measuredAt)) * rate))
     }
     static func label(_ seconds: TimeInterval) -> String {
-        guard seconds.isFinite else { return "—" }
-        let value = Int(min(864000, max(0, seconds)))
-        return value >= 3600 ? String(format: "%d:%02d:%02d", value / 3600, value / 60 % 60, value % 60) : String(format: "%d:%02d", value / 60, value % 60)
+        IslandTime.playback(seconds)
     }
 }
 

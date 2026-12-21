@@ -22,11 +22,43 @@ import CoreGraphics
     }
 
     static func main() async throws {
+        // Sample both sides of the hour rollover, including fractional seconds.
+        let times = (0..<1000).map { 3575.0 + Double($0) / 20 }
+        let labels: [(String, Int, (TimeInterval) -> String)] = [
+            ("Stopwatch", 9000, { IslandTime.stopwatch($0, fractions: true) }),
+            ("Countdown", 6038, IslandTime.countdown),
+            ("Playback", 6000, IslandTime.playback)
+        ]
+        for (name, expected, label) in labels {
+            await measure("\(name), 1000 island labels") {
+                var bytes = 0
+                for time in times { bytes += label(time).utf8.count }
+                precondition(bytes == expected)
+                return bytes
+            }
+        }
         let keys = ["read", "", ""] + (0..<24).map { "com.apple.Music\n🎵 Song \($0) / Title\nID \($0)" }
         await measure("Encode 100 requests, 24 cover keys") {
             var bytes = 0
             for _ in 0..<100 { bytes += NowPlayingHelper.requestLine(keys)!.count }
             return bytes
+        }
+        // Rebuild each request as the bridge does. Include the first encode
+        // and compare stable cover lists against a changing player.
+        let covers = Array(keys.dropFirst(3))
+        for changes in [false, true] {
+            await measure("Frame 100 media reads, changing player=\(changes)") {
+                var encoder = NowPlayingHelper.ReadLine()
+                var bytes = 0
+                for index in 0..<100 {
+                    let player = changes && index.isMultiple(of: 2) ? "Music" : "Video"
+                    let line = encoder.encode(["read", player, "7"] + covers)!
+                    precondition(line.last == 10)
+                    bytes += line.count
+                }
+                precondition(bytes == 112900)
+                return bytes
+            }
         }
         let chunks = Array(repeating: Data(repeating: 65, count: 4096), count: 512) + [Data("\nchanged\n".utf8)]
         await measure("Media pipe, 2 MiB") {
@@ -95,6 +127,11 @@ import CoreGraphics
                 return files.count
             }
         }
+        await measure("Finder drop preparation, 1000 files without bookmarks") {
+            let prepared = await ShelfFile.prepareDrop(urls, existing: []) { _ in nil }
+            precondition(prepared.count == urls.count && prepared.last?.file.url == urls.last?.standardizedFileURL)
+            return prepared.count
+        }
         let existing = ShelfFile.adding(urls, to: [])
         let extra = root.appendingPathComponent("file-1000.txt", isDirectory: false)
         await measure("Shelf add one file to 1000 existing files") {
@@ -114,6 +151,13 @@ import CoreGraphics
             let data = bookmarks.snapshot(for: existing) { _ in preconditionFailure() }
             precondition(data.count == existing.count)
             return data.count
+        }
+        let extended = existing + [ShelfFile(url: extra.standardizedFileURL)]
+        await measure("Shelf append and remove, 1000 cached bookmarks") {
+            let added = bookmarks.snapshot(for: extended) { _ in reference }
+            let kept = bookmarks.snapshot(for: existing) { _ in preconditionFailure() }
+            precondition(added.count == extended.count && kept.count == existing.count)
+            return added.count + kept.count
         }
         let package = root.appendingPathComponent("film.download", isDirectory: true)
         try FileManager.default.createDirectory(at: package, withIntermediateDirectories: false)

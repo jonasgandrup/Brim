@@ -32,6 +32,13 @@ struct ShelfFile: Identifiable, Equatable {
         }
         return next
     }
+
+    typealias Prepared = (file: ShelfFile, bookmark: Data?)
+    @concurrent static func prepareDrop(_ urls: [URL], existing: [Self],
+                                      bookmark: @escaping @Sendable (URL) -> Data?) async -> [Prepared] {
+        let next = ShelfFile.adding(urls, to: existing)
+        return next.dropFirst(existing.count).map { ($0, bookmark($0.url)) }
+    }
 }
 
 /// Bookmark creation can touch slow volumes. Keep the original file reference

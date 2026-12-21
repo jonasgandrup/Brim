@@ -232,6 +232,22 @@ import AppKit
             return hits
         }
         island.setExpanded(false)
+        let times = (0..<1000).map { 3575.0 + Double($0) / 20 }
+        await measure("stopwatch_labels_1000") {
+            let bytes = times.reduce(0) { $0 + ClockTools.label($1, fractions: true).utf8.count }
+            precondition(bytes == 9000)
+            return bytes
+        }
+        await measure("countdown_labels_1000") {
+            let bytes = times.reduce(0) { $0 + IslandTimer.label($1).utf8.count }
+            precondition(bytes == 6038)
+            return bytes
+        }
+        await measure("playback_labels_1000") {
+            let bytes = times.reduce(0) { $0 + MediaTimeline.label($1).utf8.count }
+            precondition(bytes == 6000)
+            return bytes
+        }
         try await files()
         await media()
         await windows()

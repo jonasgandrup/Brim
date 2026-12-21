@@ -83,9 +83,7 @@ enum ClockMode: String, CaseIterable {
     /// When a running stopwatch would have started had it never paused, for the system's own timer text.
     var stopwatchStart: Date? { stopwatch.running ? Date().addingTimeInterval(-stopwatch.value(at: Self.continuousNow)) : nil }
     static func label(_ seconds: TimeInterval, fractions: Bool = false) -> String {
-        let whole = Int(max(0, seconds))
-        let text = whole >= 3600 ? String(format: "%d:%02d:%02d", whole / 3600, whole / 60 % 60, whole % 60) : String(format: "%d:%02d", whole / 60, whole % 60)
-        return fractions ? text + String(format: ".%02d", Int(max(0, seconds) * 100) % 100) : text
+        IslandTime.stopwatch(seconds, fractions: fractions)
     }
     init(defaults: UserDefaults? = nil, notificationsEnabled: Bool? = nil) {
         self.defaults = defaults ?? AppEnvironment.defaults

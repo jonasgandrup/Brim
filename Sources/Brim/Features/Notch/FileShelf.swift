@@ -191,18 +191,14 @@ final class FileShelf {
 
     /// Resolving paths, checking remote volumes and making bookmarks must not
     /// block pointer handling or layout. Only the final merge touches the UI.
-    @concurrent private static func prepareDrop(_ urls: [URL], existing: [ShelfFile], persist: Bool) async -> [(ShelfFile, Data?)] {
-        let next = ShelfFile.adding(urls, to: existing)
-        return next.dropFirst(existing.count).map { file in
-            let reference = persist ? try? file.url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) : nil
-            return (file, reference)
-        }
-    }
-
     private func finishDrop(_ urls: [URL], generation: Int, completion: @MainActor ([URL]) -> Void) async {
         guard generation == dropGeneration, !urls.isEmpty else { return }
         let existing = files
-        let prepared = await Self.prepareDrop(urls, existing: existing, persist: persistence != nil)
+        let persist = persistence != nil
+        let prepared = await ShelfFile.prepareDrop(urls, existing: existing) { url in
+            guard persist else { return nil }
+            return try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+        }
         guard generation == dropGeneration, !Task.isCancelled else { return }
         // A second drop may have finished, or the user may have edited the shelf.
         // Never restore an old snapshot over those changes.

@@ -71,3 +71,16 @@ import Testing
     }
     #expect(!helper.isRunning)
 }
+
+@Test func repeatedReadLinesUseExactCoverKeysAndPlayer() throws {
+    var encoder = NowPlayingHelper.ReadLine()
+    let prefix = ["read", "Music", "1"]
+    let inputs: [[String]] = [prefix + ["Café\n🎵"], prefix + ["Café\n🎵"], prefix + ["Cafe\u{301}\n🎵"],
+                              prefix + ["a\0b"], prefix + ["a\0c"], ["read", "Video", "2", "a\0c"],
+                              ["command", "next"], prefix, prefix + [String(repeating: "A", count: 20_000)]]
+    for input in inputs {
+        var expected = try #require(NowPlayingHelper.requestLine(input))
+        expected.append(10)
+        #expect(encoder.encode(input) == expected)
+    }
+}

@@ -102,10 +102,7 @@ struct FocusCycle: Codable, Equatable {
     var remaining: TimeInterval { state.remaining(at: Date()) }
     var label: String { Self.label(remaining) }
     static func label(_ remaining: TimeInterval) -> String {
-        let seconds = Int(ceil(max(0, remaining)))
-        return seconds >= 3600
-            ? String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
-            : String(format: "%d:%02d", seconds / 60, seconds % 60)
+        IslandTime.countdown(remaining)
     }
     /// Describes the timer that is actually running, not the stepper's current value.
     var subtitle: String {
