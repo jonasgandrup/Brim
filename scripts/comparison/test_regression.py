@@ -57,6 +57,14 @@ class ComparisonTests(unittest.TestCase):
         _, flags = self.results(metric, [17, 18], [58, 61])
         self.assertEqual(flags, ["/".join(metric)])
 
+    def test_transition_and_launch_costs_are_checked_separately(self):
+        for metric in [("startup-only", "launch_cpu_ms"),
+                       *(("island-memory", key) for key in ("reopen_display_ms", "close_display_ms",
+                         "seven_cycles_cpu_ms", "interrupted_cpu_ms", "open_app_MiB", "closed_app_MiB"))]:
+            with self.subTest(metric=metric):
+                _, flags = self.results(metric, [100, 105], [300, 310])
+                self.assertEqual(flags, ["/".join(metric)])
+
     def test_large_shelf_and_bookmark_regressions(self):
         for name in ("shelf_add_1000", "shelf_select_20_of_1000", "bookmark_edit_100"):
             with self.subTest(name=name):

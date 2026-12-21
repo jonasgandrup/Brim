@@ -125,6 +125,8 @@ def background(executable, mode="idle", *, observe=None):
         for line in proc.stdout:
             if line.strip() == "BACKGROUND_READY":
                 row["background_ready_ms"] = (time.perf_counter() - start) * 1000
+            elif line.startswith("LAUNCH_CPU "):
+                row["launch_cpu_ms"] = float(line.split()[1])
             elif line.startswith("HOVER_FIRST "):
                 _, hover, releases = line.split()
                 row["hover_first_ms"] = float(hover)
@@ -138,6 +140,14 @@ def background(executable, mode="idle", *, observe=None):
                 row["displayed_ms"] = float(display)
             elif line.startswith("TRANSITION_GAP "):
                 row["transition_gap_ms"] = float(line.split()[1])
+            elif line.startswith("TRANSITIONS "):
+                _, opened, closed, cpu, interrupted = line.split()
+                row["reopen_display_ms"] = float(opened)
+                row["close_display_ms"] = float(closed)
+                row["seven_cycles_cpu_ms"] = float(cpu)
+                row["interrupted_cpu_ms"] = float(interrupted)
+            elif line.startswith("FOOTPRINT ") and observe:
+                observe(proc.pid, line.split()[1], extra)
             elif line.startswith("IDLE "):
                 _, phase, cpu, seconds = line.split()
                 row[phase + "_cpu_pct"] = float(cpu) * 100 / float(seconds)
@@ -153,8 +163,8 @@ def background(executable, mode="idle", *, observe=None):
                 row["reopen_settings_ms"] = float(reopen)
                 row["later_settings_ms"] = float(cold)
                 row["expand_ms"] = float(expand)
-        expected = {"startup-only": 1, "essentials-first": 3, "island-first": 3, "settings-first": 3, "player-first": 3,
-                    "hover-first": 3, "lid-only": 9, "island-memory": 12, "idle": 18}[mode]
+        expected = {"startup-only": 2, "essentials-first": 3, "island-first": 3, "settings-first": 3, "player-first": 3,
+                    "hover-first": 3, "lid-only": 9, "island-memory": 16, "idle": 18}[mode]
         status = proc.wait()
         if interruption:
             raise RuntimeError(f"Interrupted {mode} run ({interruption}). Check desktop activity, sensor and permissions.")

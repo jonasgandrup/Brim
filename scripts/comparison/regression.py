@@ -16,6 +16,7 @@ REPO = HERE.parents[1]
 # differences around the CPU measurement floor from becoming noisy ratios.
 LIMITS = {
     ("startup-only", "background_ready_ms"): (0.15, 25),
+    ("startup-only", "launch_cpu_ms"): (0.15, 25),
     ("essentials-first", "background_ready_ms"): (0.15, 25),
     ("essentials-first", "displayed_ms"): (0.20, 10),
     ("island-first", "island_first_ms"): (0.20, 10),
@@ -24,6 +25,12 @@ LIMITS = {
     ("player-first", "displayed_ms"): (0.20, 10),
     ("hover-first", "hover_first_ms"): (0.15, 25),
     ("island-memory", "after_eviction_with_helpers_MiB"): (0.10, 3),
+    ("island-memory", "reopen_display_ms"): (0.25, 2),
+    ("island-memory", "close_display_ms"): (0.25, 2),
+    ("island-memory", "seven_cycles_cpu_ms"): (0.20, 50),
+    ("island-memory", "interrupted_cpu_ms"): (0.20, 50),
+    ("island-memory", "open_app_MiB"): (0.10, 3),
+    ("island-memory", "closed_app_MiB"): (0.10, 3),
     ("island-memory", "transition_gap_ms"): (0.35, 18),
     ("hover-first", "mouse_releases_1000"): (0.25, 2),
     ("suite", "shelf_add_1000"): (0.25, 5),

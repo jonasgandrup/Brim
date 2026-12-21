@@ -71,6 +71,7 @@ import AppKit
         signal("BACKGROUND_READY")
         if CommandLine.arguments.contains("--startup-only") {
             try await Task.sleep(for: .milliseconds(500))
+            signal("LAUNCH_CPU \(cpuSeconds() * 1000)")
             return
         }
         if CommandLine.arguments.contains("--hover-first") {
@@ -84,6 +85,7 @@ import AppKit
             signal("ISLAND_FIRST \(elapsed)")
             // Exercise interrupted transitions and sample main actor scheduling
             // during animation. This is a responsiveness probe, not a frame count.
+            let startCPU = cpuSeconds()
             var worstGap: UInt64 = 0
             for cycle in 0..<12 {
                 if cycle > 0 { model.notch.setExpanded(true) }
@@ -94,7 +96,9 @@ import AppKit
                     worstGap = max(worstGap, DispatchTime.now().uptimeNanoseconds - start)
                 }
             }
+            let interruptedCPU = cpuSeconds() - startCPU
             signal("TRANSITION_GAP \(Double(worstGap) / 1e6)")
+            try await settledTransitions(model.notch, interruptedCPU: interruptedCPU)
             try await idle("after_eviction", model: model, settle: .seconds(17))
             guard model.notch.panel?.contentView == nil else { signal("INTERRUPTED eviction"); return }
             return
@@ -138,6 +142,40 @@ import AppKit
         try await Task.sleep(for: .milliseconds(500))
         let expand = expandIsland(model)
         signal("INTERACTIONS \(first) \(reopen) \(later) \(expand)")
+    }
+
+    /// Time each direction through the display request. Leave the app running
+    /// through both animations and the deferred pane teardown for the CPU sample.
+    private static func settledTransitions(_ island: NotchController, interruptedCPU: Double) async throws {
+        guard let panel = island.panel else { throw CancellationError() }
+        func transition(open: Bool) -> Double {
+            let start = DispatchTime.now().uptimeNanoseconds
+            island.setExpanded(open)
+            panel.contentView?.layoutSubtreeIfNeeded()
+            panel.displayIfNeeded()
+            CATransaction.flush()
+            return Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+        }
+
+        try await Task.sleep(for: .seconds(1))
+        var openings = [Double](), closings = [Double]()
+        let start = cpuSeconds()
+        for index in 0..<7 {
+            guard !island.expanded, !panel.isVisible else { signal("INTERRUPTED close"); throw CancellationError() }
+            openings.append(transition(open: true))
+            try await Task.sleep(for: .milliseconds(500))
+            guard island.expanded, panel.isVisible else { signal("INTERRUPTED open"); throw CancellationError() }
+            if index == 3 {
+                signal("FOOTPRINT open")
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            closings.append(transition(open: false))
+            try await Task.sleep(for: .milliseconds(800))
+        }
+        let used = cpuSeconds() - start
+        guard !island.expanded, !panel.isVisible else { signal("INTERRUPTED close"); throw CancellationError() }
+        signal("TRANSITIONS \(openings.sorted()[3]) \(closings.sorted()[3]) \(used * 1000) \(interruptedCPU * 1000)")
+        signal("FOOTPRINT closed")
     }
 
     /// Test the real dwell path on a fresh process. The synthetic events are
