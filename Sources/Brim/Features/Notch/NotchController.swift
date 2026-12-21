@@ -338,7 +338,7 @@ final class NotchController {
             let point = point ?? NSEvent.mouseLocation
             if self.expanded, self.pointerInside, self.resizeAnchor == nil,
                !self.fileDragActive, !self.dropTargeted, self.availability == .ready,
-               self.pointerRegion(for: .expanded, hasBubble: false)?.contains(point) == true { return }
+               self.containsPointer(point) { return }
             self.updateInteraction(at: point)
         }
         monitors.start { [weak self] event in self?.handleLocalEvent(event) ?? false }
@@ -382,8 +382,22 @@ final class NotchController {
     private var idleHoverAllowed: Bool {
         availability == .ready && (preferences?.openWhenIdle != false || mediaHiddenForItsApp || activitiesDismissed)
     }
+    // Repeated moves across the open pane share one hit region. All of its
+    // inputs are main-actor observables. Invalidate synchronously so even a
+    // second hit test in receivePaneHeight sees the new bounds.
+    @ObservationIgnored private var openHitRegion: IslandPointerRegion?
     func containsPointer(_ point: CGPoint) -> Bool {
-        pointerRegion(for: presentation, hasBubble: hud == nil && compactActivities.bubble != nil)?.contains(point) == true
+        if let openHitRegion { return openHitRegion.contains(point) }
+        guard expanded, availability == .ready, displayFrame != nil else {
+            lazy var current = self.compactActivities
+            return pointerRegion(for: resolvePresentation(current), hasBubble: hud == nil && current.bubble != nil)?.contains(point) == true
+        }
+        openHitRegion = withObservationTracking {
+            pointerRegion(for: presentation, hasBubble: false)
+        } onChange: { [weak self] in
+            MainActor.assumeIsolated { self?.openHitRegion = nil }
+        }
+        return openHitRegion?.contains(point) == true
     }
     private func pointerRegion(for mode: IslandPresentation, hasBubble: @autoclosure () -> Bool) -> IslandPointerRegion? {
         guard let displayFrame, mode != .hidden || idleHoverAllowed else { return nil }

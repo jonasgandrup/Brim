@@ -110,25 +110,60 @@ final class NowPlayingHelper: @unchecked Sendable {
             lastVerified = now; return true
         }
     }
-    /// The helper frames complete lines as bytes before decoding UTF-8.
-    static func requestLine(_ arguments: [String]) -> Data? {
+    private static let requestEncoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
-        return try? encoder.encode(arguments)
+        return encoder
+    }()
+    static func requestLine(_ arguments: [String]) -> Data? {
+        try? requestEncoder.encode(arguments)
     }
+
+    /// Consecutive playback changes often carry the same list of cover keys.
+    /// Reuse only the outgoing bytes. Every call still gets a fresh reply.
     struct ReadLine {
+        private var previous: (arguments: [String], line: Data)?
+
+        // JavaScript compares exact spellings, whereas Swift String equality
+        // folds composed and decomposed forms. Re-encode noncontiguous input.
+        private func matches(_ a: [String], _ b: [String]) -> Bool {
+            guard a.count == b.count else { return false }
+            for index in a.indices {
+                let same = a[index].utf8.withContiguousStorageIfAvailable { lhs in
+                    b[index].utf8.withContiguousStorageIfAvailable { rhs in
+                        lhs.count == rhs.count && (lhs.baseAddress == rhs.baseAddress || lhs.elementsEqual(rhs))
+                    } ?? false
+                }
+                guard same == true else { return false }
+            }
+            return true
+        }
+
         mutating func encode(_ arguments: [String]) -> Data? {
+            if let previous, matches(arguments, previous.arguments) {
+                return previous.line
+            }
             guard var line = NowPlayingHelper.requestLine(arguments) else { return nil }
             line.append(0x0A)
+            if arguments.first == "read", arguments.count > 3, line.count <= 16_384 {
+                previous = (arguments, line)
+            } else { previous = nil }
             return line
         }
     }
+
+    private var readLine = ReadLine()
     func read(_ arguments: [String]) async -> Data? {
-        var encoder = ReadLine()
-        guard !Task.isCancelled, let line = encoder.encode(arguments) else { return nil }
+        guard !Task.isCancelled else { return nil }
+        // Copy the last frame under the lock, then compare and encode outside
+        // it so a large request cannot hold up replies, timeout or stop.
+        let reading = arguments.first == "read"
+        var encoder = reading && arguments.count > 3 ? lock.withLock { readLine } : ReadLine()
+        guard let line = encoder.encode(arguments) else { return nil }
         return await withCheckedContinuation { continuation in
             let queued = lock.withLock {
                 guard let input = launchIfNeededLocked() else { return false }
+                if reading { readLine = encoder }
                 nextID += 1
                 let id = nextID
                 let timeout = Task.detached(priority: .utility) { [weak self] in
@@ -244,6 +279,7 @@ final class NowPlayingHelper: @unchecked Sendable {
     }
     func stop() {
         let failed = lock.withLock {
+            readLine = ReadLine()
             keepAlive = false
             restart?.cancel(); restart = nil; catchUpOnLaunch = false
             return tearDownLocked()
