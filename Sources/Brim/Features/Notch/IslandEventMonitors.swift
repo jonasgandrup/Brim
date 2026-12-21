@@ -5,6 +5,7 @@ import AppKit
 @MainActor final class IslandEventMonitors {
     private var local: Any?
     private var global: Any?
+    var tracksMovement: Bool { global != nil && mouseEvents.contains(.mouseMoved) }
     private var generation = 0
     private(set) var mouseEvents: NSEvent.EventTypeMask = []
 

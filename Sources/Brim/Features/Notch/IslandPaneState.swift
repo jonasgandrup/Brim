@@ -12,7 +12,7 @@ import SwiftUI
     func setExpanded(_ expanded: Bool) {
         if expanded {
             unmount.cancel()
-            mounted = true
+            if !mounted { mounted = true }
         } else {
             unmount.schedule(after: .milliseconds(600)) { [weak self] in self?.mounted = false }
         }
@@ -28,8 +28,8 @@ import SwiftUI
     func show(_ tab: IslandTab, animated: Bool = false) {
         guard animated else {
             switchTab.cancel()
-            displayed = tab
-            opacity = 1
+            if displayed != tab { displayed = tab }
+            if opacity != 1 { opacity = 1 }
             return
         }
         withAnimation(.easeOut(duration: 0.07)) { opacity = 0 }

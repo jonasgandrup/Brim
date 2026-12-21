@@ -5,8 +5,6 @@ import AppKit
 @MainActor @Observable final class IslandPointer {
     @ObservationIgnored private var sensor: PointerSensor?
     @ObservationIgnored private(set) var edge: PointerEdge?
-    /// Follows the mouse everywhere, but only while it's on the island or the island is open or stepping aside.
-    @ObservationIgnored private var pointerWatch: Any?
     private(set) var wingsAside = false
     /// Read as the pointer arrives over a wing and kept until it leaves, so moving around there asks nothing further.
     @ObservationIgnored private var coveredByWings: [ClosedRange<CGFloat>]?
@@ -21,7 +19,6 @@ import AppKit
     func reset() {
         wingsAside = false
         coveredByWings = nil
-        watchPointer(false)
         sensor?.place(nil, below: nil)
     }
 
@@ -33,8 +30,9 @@ import AppKit
         moved = { _ in }
     }
 
-    func track(_ frame: CGRect?, below panel: NSPanel, continuous: Bool) {
-        watchPointer(continuous)
+    func globalMove() { moved(nil) }
+
+    func track(_ frame: CGRect?, below panel: NSPanel) {
         sensor?.place(frame, below: panel)
     }
 
@@ -62,15 +60,5 @@ import AppKit
         coveredByWings = covered
         let aside = MenuBarClearance.stepsAside(aside: wingsAside, x: point.x, wings: wings, covered: covered)
         if aside != wingsAside { wingsAside = aside }
-    }
-
-    private func watchPointer(_ needed: Bool) {
-        if needed, pointerWatch == nil {
-            pointerWatch = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
-                MainActor.assumeIsolated { self?.moved(nil) }
-            }
-        } else if !needed, let watch = pointerWatch {
-            NSEvent.removeMonitor(watch); pointerWatch = nil
-        }
     }
 }

@@ -12,6 +12,9 @@ private final class IslandHostingView: NSHostingView<IslandView> {
     private(set) var layout = IslandLayout(cutoutWidth: 190, menuBarHeight: 32, hasHardwareNotch: true)
     private(set) var panel: NSPanel?
     private(set) var displayFrame: CGRect?
+    // A speculative mount or a recent close can reuse the measured idle
+    // overview only for the lifetime of the existing offscreen host.
+    var keepsOverview = false
     private let eviction = HiddenContentRelease()
     private let firstOpening = MainActorDelay()
     private let idleHide = MainActorDelay()
@@ -27,6 +30,7 @@ private final class IslandHostingView: NSHostingView<IslandView> {
         panel?.orderOut(nil)
         panel?.contentView = nil
         hasContent = false
+        keepsOverview = false
         panel = nil
         displayFrame = nil
     }
@@ -107,10 +111,12 @@ private final class IslandHostingView: NSHostingView<IslandView> {
         eviction.cancel()
         panel.contentView = nil
         hasContent = false
+        keepsOverview = false
     }
 
     func update(_ presentation: IslandPresentation, hideImmediately: Bool) {
         guard let panel else { return }
+        if keepsOverview && (hideImmediately || presentation != .hidden) { keepsOverview = false }
         if hideImmediately {
             idleHide.cancel()
             panel.alphaValue = 0; panel.orderOut(nil)

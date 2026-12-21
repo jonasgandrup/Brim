@@ -75,7 +75,8 @@ final class NotchController {
     private var preparingHover = false
     private(set) var quickOpen = false
     var preparingOverview: Bool {
-        preparingHover && !expanded && displayedTab == .music && feedback == nil && !dropTargeted
+        (preparingHover || (windowHost.keepsOverview && media?.source == nil)) &&
+            !expanded && displayedTab == .music && feedback == nil && !dropTargeted
     }
     private let notifications = IslandNotifications()
     private let monitors = IslandEventMonitors()
@@ -413,6 +414,7 @@ final class NotchController {
         }
         monitors.monitor(events) { [weak self] event in
             guard let self else { return }
+            if event.type == .mouseMoved { self.pointer.globalMove(); return }
             if self.expanded, event.type == .leftMouseDown || event.type == .rightMouseDown,
                self.clickDismisses(at: NSEvent.mouseLocation) { self.setExpanded(false) }
             self.trackMouseEvent(event)
@@ -432,11 +434,11 @@ final class NotchController {
         pointer.updateClearance(at: point, layout: layout, displayFrame: displayFrame,
                                 eligible: eligible, hasBubble: eligible && hasBubble, readItems: menuBarItemsReader)
         let mode = resolvePresentation(current)
-        monitorMouse(listening ? IslandEventMonitors.mouseEvents(files: shows(.files), expanded: expanded,
-                     bareNotch: mode == .hidden && idleHoverAllowed) : [])
+        var events = listening ? IslandEventMonitors.mouseEvents(files: shows(.files), expanded: expanded,
+                     bareNotch: mode == .hidden && idleHoverAllowed) : []
         if mode != .hidden { mountIslandIfNeeded() }
         windowHost.update(mode, hideImmediately: availability.hideImmediately)
-        guard let panel else { pointer.reset(); desktopMotion.setWanted(false); return }
+        guard let panel else { monitorMouse([]); pointer.reset(); desktopMotion.setWanted(false); return }
         let region = interactive ? pointerRegion(for: mode, hasBubble: hasBubble) : nil
         let inside = region?.contains(point) == true
         if inside { resizeAnchor = nil }
@@ -452,7 +454,14 @@ final class NotchController {
         // A pointer found gone here has still left: the island closes as it would for the mouse event that's queued,
         // which will then find nothing changed.
         else if pointerInside != inside { if inside { pointerInside = true } else { hover(false) } }
-        pointer.track(region?.sensorFrame, below: panel, continuous: interactive && tracksPointerContinuously)
+        // Share the global subscription with clicks and drags. While expanded,
+        // local and global movement already cover the whole screen. Leave the
+        // passive entry sensor in place instead of resizing a second window.
+        if listening && tracksPointerContinuously { events.insert(.mouseMoved) }
+        monitorMouse(events)
+        if mode != .expanded || !monitors.tracksMovement {
+            pointer.track(region?.sensorFrame, below: panel)
+        }
         // Only an island on screen has anything to tuck away when the desktop slides.
         desktopMotion.setWanted(!availability.hideImmediately && (mode != .hidden || transitioning))
     }
@@ -521,13 +530,14 @@ final class NotchController {
         }
         windowHost.attach(to: screen) { [weak self] in self?.keys.stop() }
     }
-    /// A single opportunity after launch to establish the closed shape. Skip
-    /// active windows and never start the pane, playback controls or clock here.
+    /// Establish the closed shape and measure the idle overview offscreen.
+    /// No playback controls, player checks or interactive panes start here.
     func prepareFirstOpening(when idle: @escaping @MainActor () -> Bool) {
         windowHost.prepareFirstOpening { [weak self] in
             guard let self, idle(), !ProcessInfo.processInfo.isLowPowerModeEnabled,
                   self.systemMenuDepth == 0, !self.pointerInside, !self.paneMounted,
                   !self.fileDragActive, self.availability == .ready, self.presentation == .hidden else { return }
+            self.windowHost.keepsOverview = self.canKeepOverview
             self.mountIslandIfNeeded()
             self.windowHost.scheduleEviction(unusedLaunch: true)
         }
@@ -552,15 +562,25 @@ final class NotchController {
             IslandView(controller: self, preferences: preferences, status: status, media: media)
         }
     }
+
+    private var canKeepOverview: Bool {
+        displayedTab == .music && media?.source == nil && feedback == nil && !dropTargeted &&
+            !ProcessInfo.processInfo.isLowPowerModeEnabled
+    }
+
     func setExpanded(_ value: Bool, fastApproach: Bool = false) {
         dwell.cancel()
         guard panel != nil, availability == .ready || !value, value != expanded else { return }
         // One SwiftUI animation owns the shape, content and opacity. No NSWindow animator or I/O here.
-        if !value { pane.show(selectedTab) }
+        if !value {
+            windowHost.keepsOverview = canKeepOverview
+            pane.show(selectedTab)
+        }
         if value {
             // Establish the closed geometry before the first expansion animates.
             mountIslandIfNeeded()
-            hudExpiry.cancel(); hud = nil
+            hudExpiry.cancel()
+            if hud != nil { hud = nil }
         }
         // A section that was turned off can't be opened; go to what's happening instead.
         if value && !shows(selectedTab) { selectedTab = contextTab() }
