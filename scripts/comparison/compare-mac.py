@@ -66,7 +66,9 @@ def prepare(root, ref, *, isolated=False):
     # The historical snapshots predate explicit surface eviction.
     controller = source / "Features/Notch/NotchController.swift"
     if not controller.exists() or "func discardIdleSurface()" not in controller.read_text():
-        replace(source / "AppMeasurements.swift", "            model.notch.discardIdleSurface()", "            return")
+        for receiver in ("model.notch", "island"):
+            replace(source / "AppMeasurements.swift", receiver + ".discardIdleSurface()",
+                    'signal("INTERRUPTED unsupported")')
     if (source / "App/LoginItem.swift").exists():
         replace(root / "build.sh", "\nswift build --disable-sandbox --build-system native --cache-path",
                 "\nswift build -Xswiftc -DASYNC_LOGIN_ITEM --disable-sandbox --build-system native --cache-path")
@@ -150,6 +152,8 @@ def background(executable, mode="idle", *, observe=None):
     extra = {}
     start = time.perf_counter()
     interruption = None
+    blocks = []
+    checkpoints = []
     with measured_process(command) as proc:
         for line in proc.stdout:
             if line.strip() == "BACKGROUND_READY":
@@ -185,8 +189,22 @@ def background(executable, mode="idle", *, observe=None):
                 row["close_display_ms"] = float(closed)
                 row["seven_cycles_cpu_ms"] = float(cpu)
                 row["interrupted_cpu_ms"] = float(interrupted)
-            elif line.startswith("FOOTPRINT ") and observe:
-                observe(proc.pid, line.split()[1], extra)
+            elif line.startswith("MAX_HZ "):
+                row["display_max_hz"] = int(line.split()[1])
+            elif line.startswith("CADENCE "):
+                _, hz, median, p95, long, total = line.split()
+                prefix = "callbacks_" + hz + "_"
+                extra[prefix + "median_ms"] = float(median)
+                extra[prefix + "p95_ms"] = float(p95)
+                extra[prefix + "long_pct"] = 100 * int(long) / int(total)
+                extra[prefix + "count"] = int(total)
+            elif line.startswith("BLOCK_CPU "):
+                blocks.append(float(line.split()[1]))
+            elif line.startswith("FOOTPRINT "):
+                phase = line.split()[1]
+                checkpoints.append(phase)
+                if observe:
+                    observe(proc.pid, phase, extra)
             elif line.startswith("IDLE "):
                 _, phase, cpu, seconds = line.split()
                 row[phase + "_cpu_pct"] = float(cpu) * 100 / float(seconds)
@@ -202,7 +220,11 @@ def background(executable, mode="idle", *, observe=None):
                 row["reopen_settings_ms"] = float(reopen)
                 row["later_settings_ms"] = float(cold)
                 row["expand_ms"] = float(expand)
-        expected = {"startup-only": 2, "essentials-first": 3, "island-first": 3, "settings-first": 3, "player-first": 3,
+        if mode == "island-stress":
+            if len(blocks) != 4 or checkpoints != ["cycles_0", "cycles_50", "cycles_100", "cycles_150", "cycles_200", "released"]:
+                raise RuntimeError("Incomplete island stress run")
+            row["cycles_200_cpu_ms"] = sum(blocks)
+        expected = {"island-stress": 3, "startup-only": 2, "essentials-first": 3, "island-first": 3, "settings-first": 3, "player-first": 3,
                     "hover-first": 3, "lid-only": 9, "island-memory": 21, "idle": 18}[mode]
         status = proc.wait()
         if interruption:

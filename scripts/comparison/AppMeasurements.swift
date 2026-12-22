@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 
 /// Compiled only in the temporary release bundles created by compare-mac.py.
 @MainActor enum AppMeasurements {
@@ -33,7 +34,7 @@ import AppKit
     /// a paired UI comparison. Idle and sensor runs still use the real feed.
     static func prepareOpening(_ model: BrimAppModel) {
         let args = CommandLine.arguments
-        guard ["--essentials-first", "--island-first", "--settings-first", "--hover-first", "--player-first", "--island-memory"].contains(where: args.contains) else { return }
+        guard ["--essentials-first", "--island-first", "--settings-first", "--hover-first", "--player-first", "--island-memory", "--island-stress"].contains(where: args.contains) else { return }
         let player = args.contains("--player-first")
         model.media.playersReader = { [] }
         model.media.snapshotReader = {
@@ -44,6 +45,85 @@ import AppKit
             }
             return SystemMediaSnapshot(available: true)
         }
+    }
+
+    /// A callback is an opportunity to submit a frame, not proof that the
+    /// compositor displayed it. Report the actual cadence and long gaps.
+    @MainActor private final class FrameProbe: NSObject {
+        var times = [CFTimeInterval]()
+
+        @objc func tick(_ link: CADisplayLink) {
+            times.append(CACurrentMediaTime())
+        }
+
+        func report(rate: Int) {
+            let gaps = zip(times.dropFirst(), times).map { ($0 - $1) * 1000 }.sorted()
+            guard gaps.count >= 10 else {
+                AppMeasurements.signal("NO_LINK \(rate)")
+                return
+            }
+            let median = gaps[gaps.count / 2]
+            let p95 = gaps[(gaps.count * 95 - 1) / 100]
+            let long = gaps.filter { $0 > 1500 / Double(rate) }.count
+            AppMeasurements.signal("CADENCE \(rate) \(median) \(p95) \(long) \(gaps.count)")
+        }
+    }
+
+    /// Keep display-link overhead and memory checkpoints out of the primary
+    /// transition benchmarks. Use the same display and workload in both apps.
+    private static func stress(_ island: NotchController) async throws {
+        guard let panel = island.panel, let screen = panel.screen ?? NSScreen.main else {
+            signal("INTERRUPTED screen")
+            return
+        }
+        let process = ProcessInfo.processInfo
+        let activity = process.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
+                                             reason: "Measuring island transitions")
+        defer { process.endActivity(activity) }
+        let maximum = screen.maximumFramesPerSecond
+        signal("MAX_HZ \(maximum)")
+        island.setExpanded(true)
+        try await Task.sleep(for: .seconds(1))
+        for rate in [60, 120] where rate <= maximum {
+            let probe = FrameProbe()
+            let link = screen.displayLink(target: probe, selector: #selector(FrameProbe.tick(_:)))
+            defer { link.invalidate() }
+            let hz = Float(rate)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: hz, maximum: hz, preferred: hz)
+            link.add(to: .main, forMode: .common)
+            try await Task.sleep(for: .milliseconds(250))
+            probe.times.removeAll(keepingCapacity: true)
+            for _ in 0..<10 {
+                island.setExpanded(false)
+                try await Task.sleep(for: .milliseconds(250))
+                island.setExpanded(true)
+                try await Task.sleep(for: .milliseconds(400))
+            }
+            probe.report(rate: rate)
+        }
+
+        island.setExpanded(false)
+        for block in 0...4 {
+            try await Task.sleep(for: .seconds(1))
+            guard !island.expanded, !panel.isVisible else { signal("INTERRUPTED stress"); return }
+            signal("FOOTPRINT cycles_\(block * 50)")
+            try await Task.sleep(for: .milliseconds(300))
+            guard block < 4 else { break }
+            let start = cpuSeconds()
+            for _ in 0..<50 {
+                island.setExpanded(true)
+                try await Task.sleep(for: .milliseconds(60))
+                guard island.expanded, panel.isVisible else { signal("INTERRUPTED stress"); return }
+                island.setExpanded(false)
+                try await Task.sleep(for: .milliseconds(60))
+            }
+            signal("BLOCK_CPU \((cpuSeconds() - start) * 1000)")
+        }
+        island.discardIdleSurface()
+        try await Task.sleep(for: .seconds(1))
+        guard panel.contentView == nil else { signal("INTERRUPTED eviction"); return }
+        signal("FOOTPRINT released")
+        try await Task.sleep(for: .milliseconds(300))
     }
 
     private static func idle(_ phase: String, model: BrimAppModel, settle: Duration) async throws {
@@ -79,6 +159,10 @@ import AppKit
             return
         }
         let args = CommandLine.arguments
+        if args.contains("--island-stress") {
+            try await stress(model.notch)
+            return
+        }
         if args.contains("--island-memory") {
             try await idle("before_open", model: model, settle: .seconds(4))
             let elapsed = expandIsland(model)

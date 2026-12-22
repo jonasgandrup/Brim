@@ -15,7 +15,7 @@ class ComparisonTests(unittest.TestCase):
                                  for label, values in [("before", before), ("after", after)]}})
 
     def test_all_standard_modes_have_limits(self):
-        self.assertEqual(set(MODES), {mode for mode, _ in LIMITS} - {"lid-only"})
+        self.assertEqual(set(MODES), {mode for mode, _ in LIMITS} - {"lid-only", "island-stress"})
 
     def test_opening_samples_are_balanced_without_extending_idle_measurements(self):
         for mode in ("startup-only", "essentials-first", "island-first", "settings-first", "player-first", "hover-first"):
@@ -109,6 +109,26 @@ class ComparisonTests(unittest.TestCase):
             process.stdout = signals[:-1]
             with self.assertRaisesRegex(RuntimeError, "Incomplete"):
                 comparison["background"]("Brim", "island-memory", observe=observe)
+
+    def test_stress_requires_all_cycles_and_reports_only_available_rates(self):
+        self.assertEqual(selected_modes("island-memory"), ("island-memory", "island-stress"))
+        self.assertEqual(repetitions("island-stress", 2), 2)
+        comparison = runpy.run_path(str(Path(__file__).with_name("compare-mac.py")))
+        signals = ["BACKGROUND_READY", "MAX_HZ 60", "CADENCE 60 16.7 35 4 200", "FOOTPRINT cycles_0"]
+        for n in range(50, 201, 50):
+            signals += ["BLOCK_CPU 77", f"FOOTPRINT cycles_{n}"]
+        signals.append("FOOTPRINT released")
+        with patch("subprocess.Popen") as popen:
+            process = popen.return_value.__enter__.return_value
+            process.wait.return_value = 0
+            process.stdout = signals
+            row = comparison["background"]("Brim", "island-stress")
+            self.assertEqual(row["cycles_200_cpu_ms"], 308)
+            self.assertEqual(row["callbacks_60_long_pct"], 2)
+            self.assertNotIn("callbacks_120_median_ms", row)
+            process.stdout = signals[:-1]
+            with self.assertRaisesRegex(RuntimeError, "Incomplete"):
+                comparison["background"]("Brim", "island-stress")
 
     def test_large_shelf_and_bookmark_regressions(self):
         for name in ("shelf_add_1000", "shelf_select_20_of_1000", "bookmark_edit_100"):

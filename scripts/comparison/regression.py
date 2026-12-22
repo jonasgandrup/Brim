@@ -24,6 +24,9 @@ LIMITS = {
     ("settings-first", "displayed_ms"): (0.20, 10),
     ("player-first", "displayed_ms"): (0.20, 10),
     ("hover-first", "hover_first_ms"): (0.15, 25),
+    ("island-stress", "cycles_200_cpu_ms"): (0.25, 100),
+    ("island-stress", "cycles_200_with_helpers_MiB"): (0.10, 3),
+    ("island-stress", "released_with_helpers_MiB"): (0.10, 3),
     ("island-memory", "displayed_ms"): (0.20, 10),
     ("island-memory", "idle_reopen_ms"): (0.25, 4),
     ("island-memory", "cold_reopen_ms"): (0.25, 8),
@@ -78,6 +81,9 @@ MODES = ("suite", *OPENINGS, "idle", "island-memory")
 
 
 def selected_modes(mode, lid=False):
+    if mode == "island-memory":
+        # Run the longer endurance check only on a focused pass.
+        return ("island-memory", "island-stress")
     if mode == "openings":
         return OPENINGS
     if mode:
@@ -89,7 +95,7 @@ def repetitions(mode, rounds):
     # Sample both launch orders twice before comparing transition times.
     if mode == "island-memory":
         return max(4, rounds)
-    if mode in ("idle", "lid-only"):
+    if mode in ("idle", "lid-only", "island-stress"):
         return rounds
     # Fresh process and window server costs vary considerably on hosted Macs.
     # Sample each opening path in both orders ten times before comparing medians.
@@ -137,7 +143,7 @@ def main():
     parser.add_argument("--base", default="6614fd540579be5788b322b034bc3264c546cc35")
     parser.add_argument("--rounds", type=int, default=4)
     scope = parser.add_mutually_exclusive_group()
-    scope.add_argument("--mode", choices=(*MODES, "openings"), help="compare a single workload or all startup and opening paths")
+    scope.add_argument("--mode", choices=(*MODES, "openings", "island-stress"), help="compare a single workload or all startup and opening paths")
     scope.add_argument("--lid", action="store_true", help="also measure Lid Fold on a compatible laptop")
     parser.add_argument("--output", type=Path, default=REPO / "dist/performance.json")
     args = parser.parse_args()
