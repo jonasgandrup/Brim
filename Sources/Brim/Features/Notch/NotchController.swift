@@ -575,7 +575,12 @@ final class NotchController {
             pane.show(selectedTab)
         }
         if value {
-            // Establish the closed geometry before the first expansion animates.
+            // After eviction, measure the requested overview in the initial
+            // closed layout, just as a hover does. The reveal stays at zero
+            // until expansion. Never build an overview for another section.
+            if !windowHost.hasContent, selectedTab == .music, shows(.music), canKeepOverview {
+                windowHost.keepsOverview = true
+            }
             mountIslandIfNeeded()
             hudExpiry.cancel()
             if hud != nil { hud = nil }

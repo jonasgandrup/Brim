@@ -345,6 +345,11 @@ private struct PlayerLayout: View {
     island.discardIdleSurface()
     #expect(panel.contentView == nil && !panel.isVisible)
     #expect(!island.paneMounted && !island.preparingOverview)
+    island.setExpanded(true)
+    panel.contentView?.layoutSubtreeIfNeeded()
+    #expect(island.expanded && island.paneMounted && !island.preparingOverview)
+    #expect(panel.contentView !== content && panel.isVisible && panel.frame == frame)
+    #expect(island.displayedTab == .music)
 }
 
 @Test @MainActor func leavingDuringDwellDoesNotOpenOrRetainTheOverview() async throws {
