@@ -1,6 +1,5 @@
 import SwiftUI
 import AppKit
-import Darwin
 
 /// The nonactivating island should respond to the first click even when another app has focus.
 private final class IslandHostingView: NSHostingView<IslandView> {
@@ -113,14 +112,6 @@ private final class IslandHostingView: NSHostingView<IslandView> {
         panel.contentView = nil
         hasContent = false
         keepsOverview = false
-        // The hosting tree is gone. Give malloc a chance to return unused
-        // pages after AppKit drains this event, off the animation path.
-        DispatchQueue.main.async { [weak self] in
-            guard self?.hasContent == false else { return }
-            DispatchQueue.global(qos: .utility).async {
-                _ = malloc_zone_pressure_relief(nil, 0)
-            }
-        }
     }
 
     func update(_ presentation: IslandPresentation, hideImmediately: Bool) {

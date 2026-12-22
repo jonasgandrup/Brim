@@ -1,5 +1,6 @@
 from pathlib import Path
 import runpy
+import sys
 import unittest
 from unittest.mock import patch
 from regression import LIMITS, MODES, evaluate, repetitions, selected_modes
@@ -21,9 +22,8 @@ class ComparisonTests(unittest.TestCase):
             self.assertEqual(repetitions(mode, 2), 20)
             self.assertEqual(repetitions(mode, 24), 24)
         self.assertEqual(repetitions("idle", 2), 2)
-        self.assertEqual(repetitions("island-memory", 2), 2)
-        self.assertEqual(repetitions("island-memory", 2, focused=True), 4)
-        self.assertEqual(repetitions("island-memory", 6, focused=True), 6)
+        self.assertEqual(repetitions("island-memory", 2), 4)
+        self.assertEqual(repetitions("island-memory", 6), 6)
         self.assertEqual(repetitions("suite", 2), 6)
 
     def test_essentials_checks_launch_and_direct_opening(self):
@@ -69,6 +69,14 @@ class ComparisonTests(unittest.TestCase):
             with self.subTest(metric=metric):
                 _, flags = self.results(metric, [100, 105], [300, 310])
                 self.assertEqual(flags, ["/".join(metric)])
+
+    def test_stalled_measurement_has_a_deadline_even_while_reading_stdout(self):
+        comparison = runpy.run_path(str(Path(__file__).with_name("compare-mac.py")))
+        command = [sys.executable, "-c", "import time; time.sleep(10)"]
+        with self.assertRaisesRegex(TimeoutError, "Timed out"):
+            with comparison["measured_process"](command, timeout=0.1) as proc:
+                proc.stdout.read()
+        self.assertIsNotNone(proc.returncode)
 
     def test_mac_transition_signals_and_footprint_phases(self):
         comparison = runpy.run_path(str(Path(__file__).with_name("compare-mac.py")))

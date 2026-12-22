@@ -1,4 +1,5 @@
 """Build and run instrumented release apps from committed snapshots on one Mac."""
+from contextlib import contextmanager
 from itertools import permutations
 import json
 import os
@@ -7,6 +8,7 @@ import platform
 import statistics
 import subprocess
 import tempfile
+from threading import Timer
 import time
 
 BASE = "520da36d77314f7af36b2d936f19062835c8f564"
@@ -81,9 +83,32 @@ def build(root, ref, *, isolated=False):
     return root / "dist/Brim.app/Contents/MacOS/Brim"
 
 
+@contextmanager
+def measured_process(command, timeout=120):
+    """Bound even a blocked stdout read. Only stop the test process we started."""
+    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as proc:
+        expired = False
+
+        def stop():
+            nonlocal expired
+            if proc.poll() is None:
+                expired = True
+                proc.kill()
+
+        watchdog = Timer(timeout, stop)
+        watchdog.start()
+        try:
+            yield proc
+        finally:
+            watchdog.cancel()
+            watchdog.join()
+            if expired:
+                raise TimeoutError(f"Timed out after {timeout}s running {command}")
+
+
 def launch(executable, checks):
     start = time.perf_counter()
-    with subprocess.Popen([executable, "--smoke-test"], stdout=subprocess.PIPE, text=True) as proc:
+    with measured_process([executable, "--smoke-test"]) as proc:
         rows = {}
         for line in proc.stdout:
             if line.strip() == "SETTINGS_READY":
@@ -121,7 +146,7 @@ def background(executable, mode="idle", *, observe=None):
     extra = {}
     start = time.perf_counter()
     interruption = None
-    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as proc:
+    with measured_process(command) as proc:
         for line in proc.stdout:
             if line.strip() == "BACKGROUND_READY":
                 row["background_ready_ms"] = (time.perf_counter() - start) * 1000

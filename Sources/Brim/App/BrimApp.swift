@@ -249,6 +249,9 @@ final class BrimAppModel {
             if self.page.showsLogin && login.status == nil { login.refresh() }
             if self.page.showsPermissions { permissions.refresh() }
         }
+        // Ask for foreground scheduling while the initial window is built.
+        // AppKit can process the activation request alongside the first layout.
+        NSApp.activate()
         if settingsWindow == nil {
             prepareWindowCommands?()
             let window = BrimSettingsWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 690), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
@@ -261,6 +264,7 @@ final class BrimAppModel {
             // measuring every form for intrinsic, minimum and maximum sizes.
             let hosting = NSHostingView(rootView: SettingsView(model: self))
             hosting.sizingOptions = []
+            if let bounds = window.contentView?.bounds { hosting.frame = bounds }
             window.contentView = hosting
             window.onDiscard = { [weak self] in
                 self?.settingsWindow = nil
@@ -268,7 +272,7 @@ final class BrimAppModel {
             }
             settingsWindow = window
         }
-        NSApp.activate(); settingsWindow?.present()
+        settingsWindow?.present()
     }
     func openScale() {
         guard preferences.scaleEnabled else { return }
