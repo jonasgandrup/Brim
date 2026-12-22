@@ -26,7 +26,7 @@ final class NotchController {
     var displayedTab: IslandTab { pane.displayed }
     var paneOpacity: Double { pane.opacity }
     private(set) var surfaceReveal = 1.0
-    var systemMenuDepth = 0
+    @ObservationIgnored var systemMenuDepth = 0
     var shelfSelected: Bool {
         get { selectedTab == .files }
         set { selectedTab = newValue ? .files : .music }
@@ -49,8 +49,8 @@ final class NotchController {
     private static let hasAirDrop = NSSharingService(named: .sendViaAirDrop) != nil
     var airDropAvailable: Bool { Self.hasAirDrop }
     var fileDragActive = false
-    var dragPollTimer: Timer?
-    var dragStartChangeCount = 0
+    @ObservationIgnored var dragPollTimer: Timer?
+    @ObservationIgnored var dragStartChangeCount = 0
 
     // MARK: Feedback
 
@@ -454,9 +454,8 @@ final class NotchController {
         // A pointer found gone here has still left: the island closes as it would for the mouse event that's queued,
         // which will then find nothing changed.
         else if pointerInside != inside { if inside { pointerInside = true } else { hover(false) } }
-        // Share the global subscription with clicks and drags. While expanded,
-        // local and global movement already cover the whole screen. Leave the
-        // passive entry sensor in place instead of resizing a second window.
+        // While expanded, local and global movement already cover the
+        // whole screen. Avoid resizing the passive entry sensor as well.
         if listening && tracksPointerContinuously { events.insert(.mouseMoved) }
         monitorMouse(events)
         if mode != .expanded || !monitors.tracksMovement {

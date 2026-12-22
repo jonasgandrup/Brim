@@ -287,7 +287,17 @@ private struct PlayerLayout: View {
     #expect(island.globalMouseEvents == [.leftMouseDown])
     preferences.showFiles = true
     configure()
-    #expect(island.globalMouseEvents.contains(.leftMouseDragged))
+    let dragEvents: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+    #expect(island.globalMouseEvents == dragEvents)
+    island.setExpanded(true)
+    #expect(island.globalMouseEvents == dragEvents.union([.rightMouseDown, .mouseMoved]))
+    preferences.showFiles = false
+    configure()
+    #expect(island.globalMouseEvents == [.leftMouseDown, .leftMouseUp, .rightMouseDown, .mouseMoved])
+    preferences.showFiles = true
+    configure()
+    island.setExpanded(false)
+    #expect(island.globalMouseEvents == dragEvents)
     island.setPresentationMode(true)
     #expect(island.globalMouseEvents.isEmpty)
     island.setPresentationMode(false)

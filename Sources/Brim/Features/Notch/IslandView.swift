@@ -4,12 +4,8 @@ struct IslandView: View {
     /// Resolve generic SwiftUI type metadata once on a worker. No view
     /// instances, AppKit calls or live pane subscriptions are needed.
     private static let preparation = Task.detached(priority: .utility) {
-        // Resolve localized date patterns alongside the view metadata, without
-        // constructing or retaining an offscreen TimelineView at startup.
-        let now = Date()
-        _ = now.formatted(.dateTime.hour().minute())
-        _ = now.formatted(.dateTime.weekday(.wide).month(.wide).day())
-        return [IslandView.Body.self, CompactIsland.Body.self, IslandPane.Body.self,
+        // Leave locale-specific date formatting to the first actual overview.
+        [IslandView.Body.self, CompactIsland.Body.self, IslandPane.Body.self,
          IslandSections.Body.self, IslandTabBar.Body.self, IslandPaneContent.Body.self,
          IslandOverview.Body.self, NowPlayingPane.Body.self] as [Any.Type]
     }
@@ -260,14 +256,26 @@ private struct IslandPaneContent: View {
                 // Nothing playing: a calm glance at the time, the next event and the battery instead of an empty player.
                 IslandOverview(status: status, calendar: controller.calendar, media: media, mediaEnabled: preferences.mediaEnabled,
                                connectMedia: { controller.connectMedia() }, allowPlayers: { controller.allowPlayerAccess() })
-                    // Do not restart the check during a quick reversal.
-                    .task(id: controller.paneMounted) {
-                        if preferences.mediaEnabled && controller.expanded { media.checkIdleSession() }
-                    }
+                    .modifier(IdleSessionCheck(controller: controller, preferences: preferences, media: media))
             } else {
                 NowPlayingPane(media: media,
                                allowPlayerAccess: controller.allowPlayerAccess, openSettings: controller.openSettings)
             }
+        }
+    }
+}
+
+/// Only the probe needs the mount flag. Keep the measured overview and its
+/// minute timeline independent of the delayed teardown and subsequent reopen.
+private struct IdleSessionCheck: ViewModifier {
+    let controller: NotchController
+    let preferences: Preferences
+    let media: MediaService
+
+    func body(content: Content) -> some View {
+        let mounted = controller.paneMounted
+        content.task(id: mounted) {
+            if mounted && preferences.mediaEnabled && controller.expanded { media.checkIdleSession() }
         }
     }
 }
