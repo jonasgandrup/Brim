@@ -93,13 +93,20 @@ private final class IslandHostingView: NSHostingView<IslandView> {
         hosting.layoutSubtreeIfNeeded()
     }
 
+    /// Keep a single closed surface through a typical idle interval. Tool
+    /// panes, cancelled hovers and low-power sessions keep the short deadline.
+    static func retention(unusedLaunch: Bool, keepsOverview: Bool, lowPower: Bool) -> Duration {
+        if lowPower { return .seconds(unusedLaunch ? 5 : 15) }
+        if unusedLaunch { return .seconds(120) }
+        return .seconds(keepsOverview ? 180 : 15)
+    }
+
     /// Direct opens will show the panel immediately. Only speculative mounts
     /// and panels that actually left the screen need an eviction deadline.
     func scheduleEviction(unusedLaunch: Bool = false) {
         guard hasContent, panel?.isVisible == false, !eviction.pending else { return }
-        // Give an unused launch host only one menu-opening interval. A pane
-        // the user actually opened gets the longer quick-reopen grace period.
-        let delay: Duration = unusedLaunch ? .seconds(5) : .seconds(15)
+        let delay = Self.retention(unusedLaunch: unusedLaunch, keepsOverview: keepsOverview,
+                                   lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
         eviction.schedule(after: delay) { [weak self] in self?.discardHiddenContent() }
     }
 

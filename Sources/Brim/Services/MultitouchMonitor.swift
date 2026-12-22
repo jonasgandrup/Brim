@@ -28,12 +28,26 @@ enum SystemGestureFingers {
 struct GestureContactLatch {
     var fingers: Int
     private var engagedDevices: Set<UInt> = []
+    private var candidates: [UInt: Double] = [:]
     init(fingers: Int = 3) { self.fingers = fingers }
     var active: Bool { !engagedDevices.isEmpty }
-    mutating func receive(device: UInt, count: Int32) {
+    mutating func receive(device: UInt, count: Int32, timestamp: Double) {
         guard (0...20).contains(count) else { return }
-        if count >= fingers { engagedDevices.insert(device) }
-        else if count == 0 { engagedDevices.remove(device) }
+        if count < fingers {
+            if !candidates.isEmpty { candidates.removeValue(forKey: device) }
+            if count == 0 { engagedDevices.remove(device) }
+            return
+        }
+        // A passing thumb can briefly look like a desktop gesture during a
+        // two-finger scroll. Confirm on the driver thread without a timer.
+        guard timestamp.isFinite, !engagedDevices.contains(device) else { return }
+        guard let first = candidates[device], timestamp >= first else {
+            candidates[device] = timestamp
+            return
+        }
+        guard timestamp - first >= 0.032 else { return }
+        candidates.removeValue(forKey: device)
+        engagedDevices.insert(device)
     }
 }
 
@@ -92,7 +106,7 @@ private final class ContactDelivery: @unchecked Sendable {
         var change: (@Sendable (Bool) -> Void)?
         if let gestureHandler {
             let previous = latch.active
-            latch.receive(device: device, count: count)
+            latch.receive(device: device, count: count, timestamp: timestamp)
             if latch.active != previous { change = gestureHandler }
         }
         let active = latch.active

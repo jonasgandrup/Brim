@@ -177,3 +177,12 @@ import Testing
     let compact = IslandPresentation.resolve(expanded: false, activities: sample(), hasFeedback: false, dismissed: false)
     #expect(compact == .compact && reads == 1)
 }
+
+@Test func diagonalScrollingDoesNotDismissCompactActivities() {
+    var swipe = IslandSwipe()
+    swipe.begin(over: .compact)
+    #expect(swipe.move(right: -60, up: 48, over: .compact) == nil)
+    #expect(swipe.move(right: -80, up: 0, over: .compact) == nil)
+    swipe.begin(over: .compact)
+    #expect(swipe.move(right: 55, up: -10, over: .compact) == .dismissActivities)
+}

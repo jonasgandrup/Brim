@@ -131,7 +131,7 @@ extension NotchController {
             case .next, .previous: stepTab(forward: action == .next)
             }
         }
-        return target != nil && abs(fingers.right) > abs(fingers.up)
+        return target != nil && fingers.right != 0 && IslandGesture.sideways(right: fingers.right, up: fingers.up)
     }
 
     private func stepTab(forward: Bool) {

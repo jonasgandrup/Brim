@@ -4,8 +4,12 @@ struct IslandView: View {
     /// Resolve generic SwiftUI type metadata once on a worker. No view
     /// instances, AppKit calls or live pane subscriptions are needed.
     private static let preparation = Task.detached(priority: .utility) {
-        // Leave locale-specific date formatting to the first actual overview.
-        [IslandView.Body.self, CompactIsland.Body.self, IslandPane.Body.self,
+        // Resolve just the two localized patterns off the UI thread. The
+        // overview still reads the current time and locale when displayed.
+        let now = Date()
+        _ = now.formatted(.dateTime.hour().minute())
+        _ = now.formatted(.dateTime.weekday(.wide).month(.wide).day())
+        return [IslandView.Body.self, CompactIsland.Body.self, IslandPane.Body.self,
          IslandSections.Body.self, IslandTabBar.Body.self, IslandPaneContent.Body.self,
          IslandOverview.Body.self, NowPlayingPane.Body.self] as [Any.Type]
     }
@@ -61,7 +65,9 @@ struct IslandView: View {
                 // Keep the reveal modifier alive while the pane is absent so
                 // the first insertion follows the same spring as a reopen.
                 ZStack(alignment: .top) {
-                    let content = controller.paneMounted || controller.preparingOverview
+                    // A retained overview survives pane teardown. Avoid
+                    // invalidating the entire surface when only its probe stops.
+                    let content = controller.preparingOverview || controller.paneMounted
                     if content || controller.feedback != nil || controller.dropTargeted {
                         IslandPane(controller: controller, preferences: preferences, status: status, media: media,
                                    width: layout.size(for: expansion).width, notice: controller.showsNotice, showsContent: content)

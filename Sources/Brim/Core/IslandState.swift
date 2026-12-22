@@ -117,6 +117,8 @@ enum IslandGesture {
     static func fingers(dx: CGFloat, dy: CGFloat, inverted: Bool) -> (right: CGFloat, up: CGFloat) {
         inverted ? (dx, -dy) : (-dx, dy)
     }
+    /// Leave diagonal page scrolling alone, including trackpad jitter.
+    static func sideways(right: CGFloat, up: CGFloat) -> Bool { abs(right) >= 1.5 * abs(up) }
     /// How far a sideways swipe travels before it counts, in either direction.
     static let hideTravel: CGFloat = 50
 }
@@ -135,7 +137,7 @@ struct IslandSwipe {
     }
 
     mutating func move(right: CGFloat, up: CGFloat, over current: Target?) -> Action? {
-        guard let target, current == target, abs(right) >= abs(up) else {
+        guard let target, current == target, IslandGesture.sideways(right: right, up: up) else {
             begin(over: nil)
             return nil
         }

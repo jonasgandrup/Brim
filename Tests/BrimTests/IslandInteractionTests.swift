@@ -545,3 +545,10 @@ private struct PlayerLayout: View {
     island.setExpanded(false)
     #expect(!island.containsPointer(side))
 }
+
+@Test @MainActor func onlyLightweightIdleSurfacesReceiveLongerRetention() {
+    #expect(IslandWindowHost.retention(unusedLaunch: true, keepsOverview: false, lowPower: false) == .seconds(120))
+    #expect(IslandWindowHost.retention(unusedLaunch: false, keepsOverview: true, lowPower: false) == .seconds(180))
+    #expect(IslandWindowHost.retention(unusedLaunch: false, keepsOverview: false, lowPower: false) == .seconds(15))
+    #expect(IslandWindowHost.retention(unusedLaunch: false, keepsOverview: true, lowPower: true) == .seconds(15))
+}

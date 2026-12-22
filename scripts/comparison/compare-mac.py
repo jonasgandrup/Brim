@@ -63,6 +63,10 @@ def prepare(root, ref, *, isolated=False):
         #if DEBUG
         if AppEnvironment.isSmokeTest {""")
     (source / "AppMeasurements.swift").write_bytes((HERE / "AppMeasurements.swift").read_bytes())
+    # The historical snapshots predate explicit surface eviction.
+    controller = source / "Features/Notch/NotchController.swift"
+    if not controller.exists() or "func discardIdleSurface()" not in controller.read_text():
+        replace(source / "AppMeasurements.swift", "            model.notch.discardIdleSurface()", "            return")
     if (source / "App/LoginItem.swift").exists():
         replace(root / "build.sh", "\nswift build --disable-sandbox --build-system native --cache-path",
                 "\nswift build -Xswiftc -DASYNC_LOGIN_ITEM --disable-sandbox --build-system native --cache-path")
@@ -163,6 +167,12 @@ def background(executable, mode="idle", *, observe=None):
             elif line.startswith("DISPLAYED "):
                 _, display = line.split()
                 row["displayed_ms"] = float(display)
+            elif line.startswith("RETAINED "):
+                row["retained_after_idle"] = int(line.split()[1])
+            elif line.startswith("IDLE_REOPEN "):
+                row["idle_reopen_ms"] = float(line.split()[1])
+            elif line.startswith("COLD_REOPEN "):
+                row["cold_reopen_ms"] = float(line.split()[1])
             elif line.startswith("LIFETIME_CPU "):
                 row["lifetime_cpu_ms"] = float(line.split()[1])
             elif line.startswith("REVERSAL_DURATION "):
@@ -193,7 +203,7 @@ def background(executable, mode="idle", *, observe=None):
                 row["later_settings_ms"] = float(cold)
                 row["expand_ms"] = float(expand)
         expected = {"startup-only": 2, "essentials-first": 3, "island-first": 3, "settings-first": 3, "player-first": 3,
-                    "hover-first": 3, "lid-only": 9, "island-memory": 18, "idle": 18}[mode]
+                    "hover-first": 3, "lid-only": 9, "island-memory": 21, "idle": 18}[mode]
         status = proc.wait()
         if interruption:
             raise RuntimeError(f"Interrupted {mode} run ({interruption}). Check desktop activity, sensor and permissions.")

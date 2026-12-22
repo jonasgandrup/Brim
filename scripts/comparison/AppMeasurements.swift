@@ -85,9 +85,21 @@ import AppKit
             signal("ISLAND_FIRST \(elapsed)")
             let interruptedCPU = try await reverseTransitions(model.notch)
             try await settledTransitions(model.notch, interruptedCPU: interruptedCPU)
-            try await idle("after_eviction", model: model, settle: .seconds(17))
+            try await idle("after_idle", model: model, settle: .seconds(17))
             signal("LIFETIME_CPU \(cpuSeconds() * 1000)")
+            guard model.notch.panel?.isVisible == false else { signal("INTERRUPTED idle"); return }
+            signal("RETAINED \(model.notch.panel?.contentView == nil ? 0 : 1)")
+            _ = expandIsland(model, marker: "IDLE_REOPEN")
+            try await Task.sleep(for: .milliseconds(500))
+            model.notch.setExpanded(false)
+            try await Task.sleep(for: .seconds(1))
+            // Exercise the same explicit discard path on both snapshots.
+            model.notch.discardIdleSurface()
             guard model.notch.panel?.contentView == nil else { signal("INTERRUPTED eviction"); return }
+            try await Task.sleep(for: .milliseconds(500))
+            signal("FOOTPRINT after_eviction")
+            try await Task.sleep(for: .milliseconds(250))
+            _ = expandIsland(model, marker: "COLD_REOPEN")
             return
         }
         if args.contains("--essentials-first") || args.contains("--island-first") || args.contains("--settings-first") || args.contains("--player-first") {
@@ -233,7 +245,7 @@ import AppKit
         signal("HOVER_FIRST \(hoverMS) \(releaseMS)")
     }
 
-    private static func expandIsland(_ model: BrimAppModel) -> Double {
+    private static func expandIsland(_ model: BrimAppModel, marker: String = "DISPLAYED") -> Double {
         let start = DispatchTime.now().uptimeNanoseconds
         model.notch.setExpanded(true)
         model.notch.panel?.contentView?.layoutSubtreeIfNeeded()
@@ -242,7 +254,7 @@ import AppKit
         model.notch.panel?.displayIfNeeded()
         CATransaction.flush()
         let display = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
-        signal("DISPLAYED \(display)")
+        signal("\(marker) \(display)")
         return expand
     }
 

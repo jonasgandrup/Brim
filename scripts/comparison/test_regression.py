@@ -83,7 +83,8 @@ class ComparisonTests(unittest.TestCase):
         signals = [
             "BACKGROUND_READY", "IDLE before_open 0 8", "DISPLAYED 28", "ISLAND_FIRST 25",
             "TRANSITION_GAP 18", "REVERSAL_DURATION 4650", "FOOTPRINT open", "TRANSITIONS 4.5 2 321 423",
-            "FOOTPRINT closed", "IDLE after_eviction 0.008 8", "LIFETIME_CPU 996",
+            "FOOTPRINT closed", "IDLE after_idle 0.008 8", "LIFETIME_CPU 996",
+            "RETAINED 1", "IDLE_REOPEN 6", "FOOTPRINT after_eviction", "COLD_REOPEN 21",
         ]
         phases = []
         def observe(pid, phase, row):
@@ -96,13 +97,15 @@ class ComparisonTests(unittest.TestCase):
             process.wait.return_value = 0
             process.stdout = signals
             row = comparison["background"]("Brim", "island-memory", observe=observe)
-            self.assertEqual(phases, ["before_open", "open", "closed", "after_eviction"])
+            self.assertEqual(phases, ["before_open", "open", "closed", "after_idle", "after_eviction"])
             self.assertEqual([row["open_app_MiB"], row["closed_app_MiB"]], [22, 23])
             self.assertEqual([row["reopen_display_ms"], row["close_display_ms"]], [4.5, 2])
             self.assertEqual([row["seven_cycles_cpu_ms"], row["interrupted_cpu_ms"]], [321, 423])
             self.assertEqual(row["lifetime_cpu_ms"], 996)
             self.assertEqual(row["reversal_duration_ms"], 4650)
-            self.assertEqual(row["after_eviction_cpu_pct"], 0.1)
+            self.assertEqual(row["after_idle_cpu_pct"], 0.1)
+            self.assertEqual(row["retained_after_idle"], 1)
+            self.assertEqual([row["idle_reopen_ms"], row["cold_reopen_ms"]], [6, 21])
             process.stdout = signals[:-1]
             with self.assertRaisesRegex(RuntimeError, "Incomplete"):
                 comparison["background"]("Brim", "island-memory", observe=observe)

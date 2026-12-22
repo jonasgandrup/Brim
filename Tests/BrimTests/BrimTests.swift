@@ -366,19 +366,26 @@ import Observation
 
 @Test func desktopGestureStaysLatchedUntilEveryFingerIsReleased() {
     var contacts = GestureContactLatch(fingers: 3)
-    contacts.receive(device: 1, count: 2)
+    contacts.receive(device: 1, count: 2, timestamp: 0)
+    contacts.receive(device: 1, count: 3, timestamp: 0.01)
+    contacts.receive(device: 1, count: 3, timestamp: 0.03)
+    contacts.receive(device: 1, count: 2, timestamp: 0.04)
+    // The brief third contact must not count towards a later gesture.
+    contacts.receive(device: 1, count: 3, timestamp: 0.2)
+    contacts.receive(device: 2, count: 3, timestamp: 0.24)
     #expect(!contacts.active)
-    contacts.receive(device: 1, count: 3)
+    contacts.receive(device: 1, count: 3, timestamp: 0.25)
     #expect(contacts.active)
-    contacts.receive(device: 1, count: 1)
+    contacts.receive(device: 1, count: 1, timestamp: 0.26)
     #expect(contacts.active)
-    contacts.receive(device: 2, count: 0)
+    contacts.receive(device: 2, count: 0, timestamp: 0.27)
     #expect(contacts.active)
-    contacts.receive(device: 2, count: 100)
-    contacts.receive(device: 1, count: 0)
+    contacts.receive(device: 2, count: 100, timestamp: 0.28)
+    contacts.receive(device: 1, count: 0, timestamp: 0.29)
     #expect(!contacts.active)
     var fourFingers = GestureContactLatch(fingers: 4)
-    fourFingers.receive(device: 1, count: 3)
+    fourFingers.receive(device: 1, count: 3, timestamp: 0)
+    fourFingers.receive(device: 1, count: 3, timestamp: 0.1)
     #expect(!fourFingers.active)
 }
 

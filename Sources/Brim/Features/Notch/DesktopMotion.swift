@@ -8,8 +8,12 @@ enum DesktopSettle {
     static let withoutSpaceChange: TimeInterval = 0.7
     static func settled(began: TimeInterval, lifted: TimeInterval, spaceChanged: TimeInterval?, now: TimeInterval, overviewOpen: Bool) -> Bool {
         guard !overviewOpen else { return false }
-        if let spaceChanged, spaceChanged >= began { return now - max(lifted, spaceChanged) >= afterSpaceChange }
-        return now - lifted >= withoutSpaceChange
+        return now >= deadline(began: began, lifted: lifted, spaceChanged: spaceChanged)
+    }
+
+    static func deadline(began: TimeInterval, lifted: TimeInterval, spaceChanged: TimeInterval?) -> TimeInterval {
+        if let spaceChanged, spaceChanged >= began { return max(lifted, spaceChanged) + afterSpaceChange }
+        return lifted + withoutSpaceChange
     }
 }
 
@@ -66,6 +70,7 @@ enum DesktopOverview {
     func spaceDidChange() {
         spaceChanged = now
         guard listening else { return }
+        if moving && lifted != nil { waitForRest() }
         touches.refreshDevices()
         // The Trackpad settings may have moved the system gestures to four fingers, or back.
         if !moving, SystemGestureFingers.current() != fingers { watch() }
@@ -94,12 +99,15 @@ enum DesktopOverview {
     /// is still open, and while it is, a few times a second rather than ten.
     private func waitForRest() {
         settleTask?.cancel()
+        guard let lifted else { return }
+        // A Space notification reschedules this task. Sleep straight to
+        // the deadline instead of waking seven times on a cancelled slide.
+        let deadline = DesktopSettle.deadline(began: began, lifted: lifted, spaceChanged: spaceChanged)
         settleTask = Task { [weak self] in
-            var wait = Duration.milliseconds(100)
+            var wait = Duration.seconds(max(0, deadline - ProcessInfo.processInfo.systemUptime))
             while !Task.isCancelled {
                 try? await Task.sleep(for: wait)
-                guard !Task.isCancelled, let self, let lifted = self.lifted else { return }
-                guard DesktopSettle.settled(began: self.began, lifted: lifted, spaceChanged: self.spaceChanged, now: self.now, overviewOpen: false) else { continue }
+                guard !Task.isCancelled, let self, self.lifted != nil else { return }
                 let overview = await Task.detached(priority: .userInitiated) { DesktopOverview.isOpen() }.value
                 guard !Task.isCancelled, self.lifted != nil else { return }
                 if overview { wait = .milliseconds(300); continue }
