@@ -10,13 +10,13 @@ Brim is a small native Mac app that lives around your camera. Music, timers, cha
 
 It has no accounts and no cloud, and it asks for a permission only when a feature you turned on needs it.
 
-## What’s new in Brim 0.4.4
+## What’s new in Brim 0.4.5
 
-The island opens faster the first time you use it. Brim prepares it once after launch and releases the view after five seconds if you haven’t opened it. It skips this step in Low Power Mode.
+The island reopens faster when you come back to it. Brim keeps the idle overview ready for up to three minutes and releases it sooner if your Mac needs the memory.
 
-Dropping the same files back onto a large shelf is faster. Window search also handles titles with punctuation like em dashes more quickly.
+Diagonal scrolling is less likely to dismiss an activity or change tabs. Brim also handles large file drops more efficiently and does less work when you open the island with nothing playing.
 
-[Get Brim](#get-brim) · [Release notes](https://github.com/jonasgandrup/Brim/releases/tag/v0.4.4)
+[Get Brim](#get-brim) · [Release notes](https://github.com/jonasgandrup/Brim/releases/tag/v0.4.5)
 
 ## Around the notch
 
@@ -127,9 +127,9 @@ Brim runs on Apple Silicon Macs with macOS 14 or later. On displays without a no
 
 **Before you download**
 
-Brim 0.4.4 uses a local signature and has not been notarized by Apple. macOS may warn that it can’t verify Brim or prevent it from opening. [Learn about these alerts from Apple](https://support.apple.com/en-us/102445).
+Brim 0.4.5 uses a local signature and has not been notarized by Apple. macOS may warn that it can’t verify Brim or prevent it from opening. [Learn about these alerts from Apple](https://support.apple.com/en-us/102445).
 
-**[Download Brim 0.4.4 for Mac](https://github.com/jonasgandrup/Brim/releases/download/v0.4.4/Brim-0.4.4.dmg)**
+**[Download Brim 0.4.5 for Mac](https://github.com/jonasgandrup/Brim/releases/download/v0.4.5/Brim-0.4.5.dmg)**
 
 1. Quit Brim from the menu bar if it’s running.
 2. Open the disk image and drag Brim to Applications. If you’re updating, choose **Replace**.
