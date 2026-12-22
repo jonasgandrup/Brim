@@ -81,7 +81,11 @@ def selected_modes(mode, lid=False):
     return (*MODES, "lid-only") if lid else MODES
 
 
-def repetitions(mode, rounds):
+def repetitions(mode, rounds, *, focused=False):
+    # The focused transition check has time to sample each launch order
+    # twice. Keep the full multi-workload run within its existing CI budget.
+    if mode == "island-memory" and focused:
+        return max(4, rounds)
     if mode in ("idle", "lid-only", "island-memory"):
         return rounds
     # Fresh process and window server costs vary considerably on hosted Macs.
@@ -111,7 +115,7 @@ def measure(apps, rounds, modes, output):
     records = {}
     for mode in modes:
         records[mode] = {label: [] for label in apps}
-        for index in range(repetitions(mode, rounds)):
+        for index in range(repetitions(mode, rounds, focused=len(modes) == 1)):
             for label in (list(apps) if index % 2 == 0 else reversed(list(apps))):
                 if mode == "suite":
                     row = compare["launch"](apps[label], checks)

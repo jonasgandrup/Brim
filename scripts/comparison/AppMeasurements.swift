@@ -83,21 +83,7 @@ import AppKit
             try await idle("before_open", model: model, settle: .seconds(4))
             let elapsed = expandIsland(model)
             signal("ISLAND_FIRST \(elapsed)")
-            // Exercise interrupted transitions and sample main actor scheduling
-            // during animation. This is a responsiveness probe, not a frame count.
-            let startCPU = cpuSeconds()
-            var worstGap: UInt64 = 0
-            for cycle in 0..<12 {
-                if cycle > 0 { model.notch.setExpanded(true) }
-                for step in 0..<24 {
-                    let start = DispatchTime.now().uptimeNanoseconds
-                    if step == 12 { model.notch.setExpanded(false) }
-                    try await Task.sleep(for: .milliseconds(16), tolerance: .milliseconds(1))
-                    worstGap = max(worstGap, DispatchTime.now().uptimeNanoseconds - start)
-                }
-            }
-            let interruptedCPU = cpuSeconds() - startCPU
-            signal("TRANSITION_GAP \(Double(worstGap) / 1e6)")
+            let interruptedCPU = try await reverseTransitions(model.notch)
             try await settledTransitions(model.notch, interruptedCPU: interruptedCPU)
             try await idle("after_eviction", model: model, settle: .seconds(17))
             signal("LIFETIME_CPU \(cpuSeconds() * 1000)")
@@ -152,6 +138,34 @@ import AppKit
         try await Task.sleep(for: .milliseconds(800))
         signal("FOOTPRINT live_closed")
         try await Task.sleep(for: .milliseconds(250))
+    }
+
+    /// Reproduce active input in the test bundle only. A background app can
+    /// otherwise have its 16 ms probes coalesced by App Nap. Advance by elapsed
+    /// time so a delayed probe doesn't stretch each reversal into a full open.
+    private static func reverseTransitions(_ island: NotchController) async throws -> Double {
+        let process = ProcessInfo.processInfo
+        let activity = process.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
+                                             reason: "Measuring rapid island reversals")
+        defer { process.endActivity(activity) }
+        let start = DispatchTime.now().uptimeNanoseconds
+        var last = start, worstGap: UInt64 = 0
+        let cpu = cpuSeconds()
+        for step in 0..<24 {
+            let deadline = ContinuousClock.now + .milliseconds(192)
+            if step > 0 { island.setExpanded(step.isMultiple(of: 2)) }
+            repeat {
+                try await Task.sleep(until: min(deadline, .now + .milliseconds(16)),
+                                     tolerance: .milliseconds(1), clock: .continuous)
+                let now = DispatchTime.now().uptimeNanoseconds
+                worstGap = max(worstGap, now - last)
+                last = now
+            } while ContinuousClock.now < deadline
+        }
+        let used = cpuSeconds() - cpu
+        signal("TRANSITION_GAP \(Double(worstGap) / 1e6)")
+        signal("REVERSAL_DURATION \(Double(last - start) / 1e6)")
+        return used
     }
 
     /// Time each direction through the display request. Leave the app running

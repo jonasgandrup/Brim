@@ -21,7 +21,9 @@ class ComparisonTests(unittest.TestCase):
             self.assertEqual(repetitions(mode, 2), 20)
             self.assertEqual(repetitions(mode, 24), 24)
         self.assertEqual(repetitions("idle", 2), 2)
-        self.assertEqual(repetitions("island-memory", 4), 4)
+        self.assertEqual(repetitions("island-memory", 2), 2)
+        self.assertEqual(repetitions("island-memory", 2, focused=True), 4)
+        self.assertEqual(repetitions("island-memory", 6, focused=True), 6)
         self.assertEqual(repetitions("suite", 2), 6)
 
     def test_essentials_checks_launch_and_direct_opening(self):
@@ -72,7 +74,7 @@ class ComparisonTests(unittest.TestCase):
         comparison = runpy.run_path(str(Path(__file__).with_name("compare-mac.py")))
         signals = [
             "BACKGROUND_READY", "IDLE before_open 0 8", "DISPLAYED 28", "ISLAND_FIRST 25",
-            "TRANSITION_GAP 18", "FOOTPRINT open", "TRANSITIONS 4.5 2 321 423",
+            "TRANSITION_GAP 18", "REVERSAL_DURATION 4650", "FOOTPRINT open", "TRANSITIONS 4.5 2 321 423",
             "FOOTPRINT closed", "IDLE after_eviction 0.008 8", "LIFETIME_CPU 996",
         ]
         phases = []
@@ -91,6 +93,7 @@ class ComparisonTests(unittest.TestCase):
             self.assertEqual([row["reopen_display_ms"], row["close_display_ms"]], [4.5, 2])
             self.assertEqual([row["seven_cycles_cpu_ms"], row["interrupted_cpu_ms"]], [321, 423])
             self.assertEqual(row["lifetime_cpu_ms"], 996)
+            self.assertEqual(row["reversal_duration_ms"], 4650)
             self.assertEqual(row["after_eviction_cpu_pct"], 0.1)
             process.stdout = signals[:-1]
             with self.assertRaisesRegex(RuntimeError, "Incomplete"):
