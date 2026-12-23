@@ -27,70 +27,51 @@ import SwiftUI
         w.center()
         return w
     }
-    private static func open(_ prefix: String, _ model: BrimAppModel, ready: BrimSettingsWindow? = nil) async -> NSWindow {
-        let start = DispatchTime.now().uptimeNanoseconds
-        time(prefix + "activate") { NSApp.activate() }
-        var window: BrimSettingsWindow! = ready
-        if window == nil {
-            time(prefix + "menu") { model.prepareWindowCommands?() }
-            time(prefix + "window") { window = makeWindow() }
-            var hosting: NSHostingView<SettingsView>!
-            time(prefix + "hosting") { hosting = NSHostingView(rootView: SettingsView(model: model)); hosting.sizingOptions = []; hosting.frame = window.contentView!.bounds }
-            time(prefix + "attach") { window.contentView = hosting }
-            time(prefix + "layout") { hosting.layoutSubtreeIfNeeded() }
-        }
-        time(prefix + "present") { window.present() }
-        time(prefix + "display") { window.displayIfNeeded() }
-        time(prefix + "flush") { CATransaction.flush() }
-        say("STAGE \(prefix)total \(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6) 0")
-        return window
-    }
     static func run(_ model: BrimAppModel) async throws {
         let variant = CommandLine.arguments.last!
-        try await Task.sleep(for: .seconds(2))
-        say("STAGE footprint_before \(footprint()) 0")
-        var ready: BrimSettingsWindow?
-        switch variant {
-        case "controls":
-            time("warm") {
-                let view = NSHostingView(rootView: Form {
-                    Section("A") {
-                        Toggle(isOn: .constant(true)) { SettingsLabel(title: "Open at Login", detail: "Ready when your Mac is.") }
-                        Picker("Appearance", selection: .constant(1)) { Text(verbatim: "A").tag(1); Text(verbatim: "B").tag(2) }
-                        LabeledContent { Button("Show") {} } label: { Text(verbatim: "A") }
-                    }
-                }.formStyle(.grouped))
-                view.sizingOptions = []; view.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
-                view.layoutSubtreeIfNeeded()
-            }
-        case "settings":
-            time("warm") {
-                let view = NSHostingView(rootView: SettingsView(model: model))
-                view.sizingOptions = []; view.frame = NSRect(x: 0, y: 0, width: 900, height: 690)
-                view.layoutSubtreeIfNeeded()
-            }
-        case "window":
-            time("warm") {
-                let window = makeWindow()
-                let view = NSHostingView(rootView: SettingsView(model: model))
-                view.sizingOptions = []; view.frame = window.contentView!.bounds
-                window.contentView = view; view.layoutSubtreeIfNeeded()
-                ready = window
-            }
-        default: break
-        }
-        try await Task.sleep(for: .seconds(1))
-        say("STAGE footprint_warm \(footprint()) 0")
+        try await Task.sleep(for: .milliseconds(1300))
         say("OPENING")
-        try await Task.sleep(for: .milliseconds(CommandLine.arguments.contains("--sampled") ? 1500 : 100))
-        let first = await open("first_", model, ready: ready)
-        let wait = DispatchTime.now().uptimeNanoseconds
-        model.login.refresh(); await model.login.waitForInitialStatus()
-        say("STAGE login \(Double(DispatchTime.now().uptimeNanoseconds - wait) / 1e6) 0")
-        try await Task.sleep(for: .seconds(1))
-        first.orderOut(nil); first.contentView = nil
+        if CommandLine.arguments.contains("--sampled") { try await Task.sleep(for: .seconds(8)) }
+        let start = DispatchTime.now().uptimeNanoseconds
+        NSApp.activate()
+        if variant != "latemenu" { time("menu") { model.prepareWindowCommands?() } }
+        let bounds = NSRect(x: 0, y: 0, width: 900, height: 690)
+        var window: BrimSettingsWindow!
+        time("window") { window = makeWindow() }
+        func host<V: View>(_ view: V) -> NSHostingView<V> {
+            let hosting = NSHostingView(rootView: view)
+            hosting.sizingOptions = []; hosting.frame = bounds
+            return hosting
+        }
+        switch variant {
+        case "late":
+            let hosting = host(AnyView(EmptyView()))
+            time("attach") { window.contentView = hosting; hosting.layoutSubtreeIfNeeded() }
+            time("root") { hosting.rootView = AnyView(SettingsView(model: model)) }
+        case "container":
+            let hosting = host(SettingsView(model: model))
+            let container = NSView(frame: bounds)
+            hosting.autoresizingMask = [.width, .height]
+            time("attach") { window.contentView = container; container.addSubview(hosting) }
+        case "bare":
+            let hosting = NSHostingView(rootView: SettingsView(model: model)); hosting.sizingOptions = []
+            time("attach") { window.contentView = hosting }
+        case "sidebar": time("attach") { window.contentView = host(SettingsSidebar(model: model)) }
+        case "empty": time("attach") { window.contentView = host(Text(verbatim: "A").frame(maxWidth: .infinity, maxHeight: .infinity)) }
+        case "form": time("attach") { window.contentView = host(Form { Section { Text(verbatim: "A") } }.formStyle(.grouped)) }
+        case "prelaid":
+            let hosting = host(SettingsView(model: model))
+            time("prelayout") { hosting.layoutSubtreeIfNeeded() }
+            time("attach") { window.contentView = hosting }
+        default: time("attach") { window.contentView = host(SettingsView(model: model)) }
+        }
+        time("layout") { window.contentView?.layoutSubtreeIfNeeded() }
+        time("layout2") { window.contentView?.layoutSubtreeIfNeeded() }
+        time("present") { window.present() }
+        time("display") { window.displayIfNeeded() }
+        time("flush") { CATransaction.flush() }
+        say("STAGE total \(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6) 0")
         try await Task.sleep(for: .milliseconds(300))
-        let second = await open("rebuilt_", model)
-        second.orderOut(nil)
+        window.orderOut(nil)
     }
 }

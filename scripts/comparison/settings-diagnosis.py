@@ -12,9 +12,9 @@ with tempfile.TemporaryDirectory() as temp:
     (root / "Sources/Brim/SettingsDiagnosis.swift").write_bytes((HERE / "SettingsDiagnosis.swift").read_bytes())
     subprocess.run(["./build.sh", "release"], cwd=root, env=dict(os.environ, BRIM_SIGN_IDENTITY="-"), check=True)
     exe = root / "dist/Brim.app/Contents/MacOS/Brim"
-    variants = ("none", "controls", "settings", "window")
+    variants = ("none", "late", "container", "bare", "prelaid", "latemenu", "sidebar", "form", "empty")
     rows = {v: {} for v in variants}
-    for i in range(9):
+    for i in range(8):
         for v in variants:
             with c["measured_process"]([exe, "--smoke-test", "--measure-background", "--variant", v], timeout=30) as p:
                 for line in p.stdout:
@@ -23,9 +23,10 @@ with tempfile.TemporaryDirectory() as temp:
                         if i: rows[v].setdefault(name, []).append((float(wall), float(cpu)))
     names = list(dict.fromkeys(n for v in variants for n in rows[v]))
     for n in names:
-        print("DIAG", n.ljust(18), *(("%s %.1f/%.1f" % (v, *(statistics.median(x[k] for x in rows[v][n]) for k in (0, 1)))).ljust(24) if n in rows[v] else (v + " -").ljust(24) for v in variants))
+        print("DIAG", n.ljust(18), *(("%s %.1f" % (v, statistics.median(x[0] for x in rows[v][n]))).ljust(17) if n in rows[v] else (v + " -").ljust(17) for v in variants))
     with c["measured_process"]([exe, "--smoke-test", "--measure-background", "--sampled", "--variant", "none"], timeout=60) as p:
         for line in p.stdout:
             if line.strip() == "OPENING":
-                subprocess.run(["sudo", "sample", str(p.pid), "3", "1", "-mayDie", "-file", "/tmp/s.txt"])
-    print(Path("/tmp/s.txt").read_text())
+                subprocess.run(["sudo", "sample", str(p.pid), "9", "1", "-mayDie", "-fullPaths", "-file", "/tmp/s.txt"])
+    text = Path("/tmp/s.txt").read_text()
+    print(text[:text.index("Binary Images:")])
