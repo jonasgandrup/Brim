@@ -3,7 +3,7 @@ import runpy
 import sys
 import unittest
 from unittest.mock import patch
-from regression import LIMITS, MODES, evaluate, repetitions, selected_modes
+from regression import LIMITS, MODES, RESPONSIVENESS, evaluate, repetitions, selected_modes
 
 
 class ComparisonTests(unittest.TestCase):
@@ -15,7 +15,8 @@ class ComparisonTests(unittest.TestCase):
                                  for label, values in [("before", before), ("after", after)]}})
 
     def test_all_standard_modes_have_limits(self):
-        self.assertEqual(set(MODES), {mode for mode, _ in LIMITS} - {"lid-only", "island-stress"})
+        self.assertEqual(set(MODES), {mode for mode, _ in LIMITS} - {"lid-only", "island-stress", *RESPONSIVENESS})
+        self.assertEqual(selected_modes("responsiveness"), RESPONSIVENESS)
 
     def test_opening_samples_are_balanced_without_extending_idle_measurements(self):
         for mode in ("startup-only", "essentials-first", "island-first", "settings-first", "player-first", "hover-first"):
@@ -129,6 +130,19 @@ class ComparisonTests(unittest.TestCase):
             process.stdout = signals[:-1]
             with self.assertRaisesRegex(RuntimeError, "Incomplete"):
                 comparison["background"]("Brim", "island-stress")
+
+    def test_responsiveness_needs_every_stall(self):
+        comparison = runpy.run_path(str(Path(__file__).with_name("compare-mac.py")))
+        signals = ["BACKGROUND_READY", "MENU_ITEMS 9", "STALL menu_read 2.5", "STALL frozen_close 0.4", "STALL frozen_switch 1.5"]
+        with patch("subprocess.Popen") as popen:
+            process = popen.return_value.__enter__.return_value
+            process.wait.return_value = 0
+            process.stdout = signals
+            row = comparison["background"]("Brim", "frozen-app")
+            self.assertEqual([row["menu_items"], row["menu_read_ms"], row["frozen_switch_ms"]], [9, 2.5, 1.5])
+            process.stdout = signals[:-1]
+            with self.assertRaisesRegex(RuntimeError, "Incomplete"):
+                comparison["background"]("Brim", "frozen-app")
 
     def test_large_shelf_and_bookmark_regressions(self):
         for name in ("shelf_add_1000", "shelf_select_20_of_1000", "bookmark_edit_100"):

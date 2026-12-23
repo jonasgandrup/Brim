@@ -34,7 +34,7 @@ import QuartzCore
     /// a paired UI comparison. Idle and sensor runs still use the real feed.
     static func prepareOpening(_ model: BrimAppModel) {
         let args = CommandLine.arguments
-        guard ["--essentials-first", "--island-first", "--settings-first", "--hover-first", "--player-first", "--island-memory", "--island-stress"].contains(where: args.contains) else { return }
+        guard ["--essentials-first", "--island-first", "--settings-first", "--hover-first", "--player-first", "--island-memory", "--island-stress", "--clipboard-images", "--frozen-app"].contains(where: args.contains) else { return }
         let player = args.contains("--player-first")
         model.media.playersReader = { [] }
         model.media.snapshotReader = {
@@ -126,6 +126,142 @@ import QuartzCore
         try await Task.sleep(for: .milliseconds(300))
     }
 
+    /// The longest the main thread keeps other work waiting. This is what a frozen island, or a key held by the
+    /// switcher's event tap, amounts to, whichever part of the app caused it.
+    private final class StallProbe: @unchecked Sendable {
+        private let lock = NSLock()
+        private var worst: UInt64 = 0
+        private var running = true
+        init() {
+            let thread = Thread { [self] in
+                while lock.withLock({ running }) {
+                    let start = DispatchTime.now().uptimeNanoseconds
+                    DispatchQueue.main.sync {}
+                    let waited = DispatchTime.now().uptimeNanoseconds - start
+                    lock.withLock { worst = max(worst, waited) }
+                    usleep(500)
+                }
+            }
+            thread.qualityOfService = .userInteractive
+            thread.start()
+        }
+        func finish() -> Double { lock.withLock { running = false; return Double(worst) / 1e6 } }
+    }
+
+    /// A 5K screenshot's worth of windows, text and photo, so it compresses and decodes like one.
+    private static func screenshot(seed: UInt64) -> NSBitmapImageRep {
+        var state = seed
+        func random(_ limit: Int) -> Int {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return Int(state >> 33) % limit
+        }
+        let size = NSSize(width: 5120, height: 2880)
+        let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 5120, pixelsHigh: 2880, bitsPerSample: 8, samplesPerPixel: 4,
+                                     hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: image)
+        NSGradient(starting: .systemIndigo, ending: .systemTeal)!.draw(in: NSRect(origin: .zero, size: size), angle: 35)
+        NSColor.white.setFill(); NSRect(x: 300, y: 300, width: 2600, height: 2200).fill()
+        for line in 0..<70 {
+            let text = (0..<18).map { _ in String(random(900_000_000), radix: 36) }.joined(separator: " ")
+            (text as NSString).draw(at: NSPoint(x: 340, y: 340 + line * 30), withAttributes: [.font: NSFont.systemFont(ofSize: 22), .foregroundColor: NSColor.black])
+        }
+        for _ in 0..<60_000 {
+            NSColor(deviceHue: CGFloat(random(360)) / 360, saturation: 0.5, brightness: 0.8, alpha: 0.5).setFill()
+            NSRect(x: 3100 + random(1700), y: 500 + random(1700), width: 4 + random(30), height: 4 + random(30)).fill()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        return image
+    }
+
+    private static func clipboardImages(_ island: NotchController) async throws {
+        let shelf = island.clipboard
+        let images = (1...3).map { screenshot(seed: $0) }
+        // Everything but the images is warm, so what's left is the images.
+        func open(_ stay: Duration) async throws {
+            island.selectedTab = .clipboard
+            island.setExpanded(true)
+            try await Task.sleep(for: stay)
+            guard island.expanded, island.displayedTab == .clipboard else { signal("INTERRUPTED clipboard"); throw CancellationError() }
+            island.setExpanded(false)
+            try await Task.sleep(for: .seconds(1))
+        }
+        try await open(.milliseconds(500))
+        for image in images {
+            let png = image.representation(using: .png, properties: [:])!
+            precondition(shelf.add(.image(png)), "The sample image is too large to pin")
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        let opening = StallProbe()
+        try await open(.seconds(2))
+        signal("STALL clipboard_open \(opening.finish())")
+
+        shelf.clear()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        board.setData(images[0].tiffRepresentation!, forType: .tiff)
+        try await Task.sleep(for: .milliseconds(500))
+        let pinning = StallProbe()
+        let start = DispatchTime.now().uptimeNanoseconds
+        precondition(shelf.pin(from: board))
+        while shelf.pins.isEmpty { try await Task.sleep(for: .milliseconds(2)) }
+        let ready = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+        try await Task.sleep(for: .milliseconds(100))
+        signal("STALL image_pin \(pinning.finish())")
+        signal("STALL image_pin_ready \(ready)")
+        shelf.clear()
+    }
+
+    /// Switch to and close a window of an app that has stopped answering. Uses its own copy of TextEdit, so nothing
+    /// anyone has open is touched.
+    private static func frozenApp(_ switcher: WindowSwitcher) async throws {
+        guard AXIsProcessTrusted() else { signal("INTERRUPTED accessibility"); return }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.TextEdit"), let screen = NSScreen.main else {
+            signal("INTERRUPTED textedit"); return
+        }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        let app = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+        let pid = app.processIdentifier
+        guard pid > 0 else { signal("INTERRUPTED textedit"); return }
+        defer { kill(pid, SIGKILL) }
+        try await Task.sleep(for: .seconds(2))
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { signal("INTERRUPTED frontmost"); return }
+        var reads = [Double](), items = 0
+        for _ in 0..<21 {
+            let start = DispatchTime.now().uptimeNanoseconds
+            items = MenuBarClearance.itemSpans(on: screen.frame).count
+            reads.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6)
+        }
+        signal("MENU_ITEMS \(items)")
+        signal("STALL menu_read \(reads.sorted()[10])")
+
+        kill(pid, SIGSTOP)
+        try await Task.sleep(for: .milliseconds(200))
+        func offer() {
+            switcher.windows = [SwitcherWindow(element: AXUIElementCreateApplication(pid), app: app, title: "Frozen",
+                                               frame: CGRect(x: 0, y: 0, width: 800, height: 600), minimized: false)]
+            switcher.selected = 0
+        }
+        offer()
+        switcher.visible = true
+        let closing = StallProbe()
+        for down in [true, false] {
+            guard let key = CGEvent(keyboardEventSource: nil, virtualKey: 13, keyDown: down) else { continue }
+            key.flags = .maskCommand
+            _ = switcher.handle(type: down ? .keyDown : .keyUp, event: key)
+        }
+        try await Task.sleep(for: .seconds(1))
+        signal("STALL frozen_close \(closing.finish())")
+        guard switcher.windows.isEmpty else { signal("INTERRUPTED close"); return }
+        offer()
+        let switching = StallProbe()
+        switcher.choose(0)
+        try await Task.sleep(for: .seconds(4))
+        signal("STALL frozen_switch \(switching.finish())")
+    }
+
     private static func idle(_ phase: String, model: BrimAppModel, settle: Duration) async throws {
         try await Task.sleep(for: settle)
         guard model.settingsWindow?.isVisible != true && !model.notch.expanded else {
@@ -161,6 +297,14 @@ import QuartzCore
         let args = CommandLine.arguments
         if args.contains("--island-stress") {
             try await stress(model.notch)
+            return
+        }
+        if args.contains("--clipboard-images") {
+            try await clipboardImages(model.notch)
+            return
+        }
+        if args.contains("--frozen-app") {
+            try await frozenApp(model.switcher)
             return
         }
         if args.contains("--island-memory") {

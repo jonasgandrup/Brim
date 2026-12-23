@@ -23,6 +23,7 @@ on:
           - hover-first
           - idle
           - island-memory
+          - responsiveness
       baseline:
         description: Base commit SHA for main or focused comparisons (blank uses origin/main)
         type: string

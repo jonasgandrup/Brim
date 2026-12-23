@@ -171,6 +171,11 @@ def background(executable, mode="idle", *, observe=None):
             elif line.startswith("DISPLAYED "):
                 _, display = line.split()
                 row["displayed_ms"] = float(display)
+            elif line.startswith("STALL "):
+                _, name, elapsed = line.split()
+                row[name + "_ms"] = float(elapsed)
+            elif line.startswith("MENU_ITEMS "):
+                extra["menu_items"] = int(line.split()[1])
             elif line.startswith("RETAINED "):
                 row["retained_after_idle"] = int(line.split()[1])
             elif line.startswith("IDLE_REOPEN "):
@@ -225,7 +230,7 @@ def background(executable, mode="idle", *, observe=None):
                 raise RuntimeError("Incomplete island stress run")
             row["cycles_200_cpu_ms"] = sum(blocks)
         expected = {"island-stress": 3, "startup-only": 2, "essentials-first": 3, "island-first": 3, "settings-first": 3, "player-first": 3,
-                    "hover-first": 3, "lid-only": 9, "island-memory": 21, "idle": 18}[mode]
+                    "hover-first": 3, "clipboard-images": 4, "frozen-app": 4, "lid-only": 9, "island-memory": 21, "idle": 18}[mode]
         status = proc.wait()
         if interruption:
             raise RuntimeError(f"Interrupted {mode} run ({interruption}). Check desktop activity, sensor and permissions.")

@@ -54,6 +54,12 @@ LIMITS = {
     ("idle", "reopen_settings_ms"): (0.25, 12),
     ("idle", "later_settings_ms"): (0.25, 15),
     ("lid-only", "settled_cpu_pct"): (0.30, 0.2),
+    ("clipboard-images", "clipboard_open_ms"): (0.25, 20),
+    ("clipboard-images", "image_pin_ms"): (0.25, 20),
+    ("clipboard-images", "image_pin_ready_ms"): (0.25, 100),
+    ("frozen-app", "menu_read_ms"): (0.25, 5),
+    ("frozen-app", "frozen_close_ms"): (0.25, 20),
+    ("frozen-app", "frozen_switch_ms"): (0.25, 20),
 }
 
 
@@ -78,6 +84,8 @@ def evaluate(records):
 
 OPENINGS = ("startup-only", "essentials-first", "island-first", "settings-first", "player-first", "hover-first")
 MODES = ("suite", *OPENINGS, "idle", "island-memory")
+# How long large images and apps that stop answering hold up the main thread. The second needs Accessibility.
+RESPONSIVENESS = ("clipboard-images", "frozen-app")
 
 
 def selected_modes(mode, lid=False):
@@ -86,6 +94,8 @@ def selected_modes(mode, lid=False):
         return ("island-memory", "island-stress")
     if mode == "openings":
         return OPENINGS
+    if mode == "responsiveness":
+        return RESPONSIVENESS
     if mode:
         return (mode,)
     return (*MODES, "lid-only") if lid else MODES
@@ -143,7 +153,7 @@ def main():
     parser.add_argument("--base", default="6614fd540579be5788b322b034bc3264c546cc35")
     parser.add_argument("--rounds", type=int, default=4)
     scope = parser.add_mutually_exclusive_group()
-    scope.add_argument("--mode", choices=(*MODES, "openings", "island-stress"), help="compare a single workload or all startup and opening paths")
+    scope.add_argument("--mode", choices=(*MODES, "openings", "island-stress", "responsiveness", *RESPONSIVENESS), help="compare a single workload or all startup and opening paths")
     scope.add_argument("--lid", action="store_true", help="also measure Lid Fold on a compatible laptop")
     parser.add_argument("--output", type=Path, default=REPO / "dist/performance.json")
     args = parser.parse_args()
