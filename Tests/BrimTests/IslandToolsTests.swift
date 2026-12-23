@@ -138,6 +138,23 @@ private func runBrimCommand(_ arguments: [String], brimRunning: Bool = true) thr
     #expect(shelf.pins.count == 1)
 }
 
+@Test @MainActor func imagesCopiedOnlyAsTIFFArePinnedAsPNG() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 16, bitsPerPixel: 32))
+    let shelf = ClipboardShelf()
+    board.clearContents(); board.setData(try #require(bitmap.tiffRepresentation), forType: .tiff)
+    #expect(shelf.pin(from: board))
+    for _ in 0..<200 where shelf.pins.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+    guard case .image(let data) = shelf.pins.first?.payload else { Issue.record("The image wasn't pinned"); return }
+    #expect(data.starts(with: [0x89, 0x50, 0x4E, 0x47]))
+    // Something that only claims to be an image falls back to its text.
+    board.clearContents(); board.setData(Data([0, 1]), forType: .tiff); board.setString("Caption", forType: .string)
+    #expect(shelf.pin(from: board))
+    for _ in 0..<200 where shelf.pins.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(shelf.pins.last?.payload == .text("Caption"))
+}
+
 @Test @MainActor func clipboardRoundTripsOnlyExplicitlyPinnedItems() throws {
     let board = NSPasteboard.withUniqueName()
     defer { board.releaseGlobally() }

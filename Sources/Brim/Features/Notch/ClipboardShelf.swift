@@ -148,15 +148,25 @@ extension ClipboardPinStore {
         if let urls = board.readObjects(forClasses: [NSURL.self]) as? [URL], let url = urls.first(where: { !$0.isFileURL }) { return add(.link(url)) }
         // Text copied from Pages or Word comes with a PDF picture of itself: that's text, unless a real image came too.
         let image = board.availableType(from: [.png, .tiff]) != nil || board.string(forType: .string) == nil
-        if image, let png = board.data(forType: .png) ?? NSImage(pasteboard: board)?.tiffRepresentation.flatMap({ NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }) {
-            return add(.image(png))
+        let text = board.string(forType: .string)
+        if image, let png = board.data(forType: .png) { return add(.image(png)) }
+        if image, let tiff = board.data(forType: .tiff) ?? NSImage(pasteboard: board)?.tiffRepresentation {
+            // Making a PNG of a whole screen takes long enough to freeze the island as it opens.
+            Task { [weak self] in
+                if let png = await Self.png(from: tiff) { self?.add(.image(png)) } else { self?.add(text: text) }
+            }
+            return true
         }
-        if let text = board.string(forType: .string) {
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let url = URL(string: trimmed), Self.isSupportedLink(url) { return add(.link(url)) }
-            return add(.text(text))
-        }
-        message = String(localized: "Copy text, a link or an image, then choose Pin Clipboard."); return false
+        return add(text: text)
+    }
+    @discardableResult private func add(text: String?) -> Bool {
+        guard let text else { message = String(localized: "Copy text, a link or an image, then choose Pin Clipboard."); return false }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let url = URL(string: trimmed), Self.isSupportedLink(url) { return add(.link(url)) }
+        return add(.text(text))
+    }
+    @concurrent nonisolated private static func png(from tiff: Data) async -> Data? {
+        NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
     }
     private(set) var justCopied: ClipboardPin.ID?
     private var copiedTask: Task<Void, Never>?

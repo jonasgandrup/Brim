@@ -65,7 +65,7 @@ final class MediaService {
     /// macOS isn't sharing what's playing, so Music and Spotify are the only way left.
     var offersPlayerAccess: Bool { !playerAccess && !systemAvailable && message != nil }
     /// Music or Spotify is playing without artwork, which only they can supply.
-    var offersArtworkAccess: Bool { !playerAccess && artwork == nil && !coverOnItsWay && source.map { ["com.apple.Music", "com.spotify.client"].contains($0) } == true }
+    var offersArtworkAccess: Bool { !playerAccess && artwork == nil && !coverOnItsWay && source.map(PlayerAutomation.apps.contains) == true }
     let sleepTimer = MediaSleepTimer()
     private var discoveredPlayers: [MediaPlayer] = []
     /// macOS can return an empty client list even while the system session is valid.
@@ -423,7 +423,7 @@ final class MediaService {
         let kept = native.title == title && native.source == source ? artwork : nil
         clearPlayback()
         title = native.title; artist = native.artist; playing = native.playing
-        setSource(native.source, name: native.source == "com.spotify.client" ? "Spotify" : "Music")
+        setSource(native.source, name: native.source == PlayerAutomation.spotify ? "Spotify" : "Music")
         artwork = nativeCover ?? kept
         message = nil
     }
@@ -469,7 +469,7 @@ final class MediaService {
         if !seekSupported { invalidateScrub() }
         // A repeat update for this track doesn't settle a missing cover until its scheduled retry.
         // The first system session from Music or Spotify can also publish the title before the image.
-        let mayPublishCover = !nextPath.isEmpty && (nextSource == "com.apple.Music" || nextSource == "com.spotify.client")
+        let mayPublishCover = !nextPath.isEmpty && PlayerAutomation.apps.contains(nextSource)
         coverOnItsWay = coverChanged ? artwork == nil && (hadCover || mayPublishCover) : coverOnItsWay && retryRead.pending
         systemTransport = true; title = nextTitle; artist = snapshot.artist ?? ""
         playing = (snapshot.rate ?? 0) > 0
@@ -510,7 +510,7 @@ final class MediaService {
         return thumbnail.map(ImageThumbnail.wrap)
     }
     private func loadArtworkIfNeeded() {
-        guard playerAccess, artwork == nil, let source, ["com.apple.Music", "com.spotify.client"].contains(source) else { return }
+        guard playerAccess, artwork == nil, let source, PlayerAutomation.apps.contains(source) else { return }
         let key = source + "\n" + title
         guard key != artworkKey else { return }
         artworkKey = key

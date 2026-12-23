@@ -11,13 +11,15 @@ struct PlayerSnapshot: Sendable {
 
 /// Music and Spotify over Apple Events: the fallback when macOS isn't sharing what's playing, and their covers.
 enum PlayerAutomation {
+    static let music = "com.apple.Music", spotify = "com.spotify.client"
+    static let apps: Set = [music, spotify]
     // Child process keeps Apple Event waits off the UI thread. Only fixed commands are accepted.
     nonisolated static func run(_ script: String) async -> (String, Bool) {
         await MediaScriptRunner.run(script, timeout: 15)
     }
     nonisolated static func command(_ request: MediaPlaybackRequest) async -> MediaCommandResult {
         let source = request.item.source
-        guard ["com.apple.Music", "com.spotify.client"].contains(source) else { return .unsupported }
+        guard apps.contains(source) else { return .unsupported }
         // This adapter is used only when its own snapshot supplied the card.
         // Arguments keep media titles out of AppleScript source interpolation. The title comes second: osascript would
         // read one that starts with "-" as an option of its own.
@@ -37,7 +39,7 @@ enum PlayerAutomation {
     /// Which of the two scriptable players are open. Asked only right before talking to them: each running app's
     /// identifier is a round-trip to Launch Services, too much for a check that runs every few seconds.
     @MainActor static func runningPlayers() -> Set<String> {
-        Set(["com.spotify.client", "com.apple.Music"].filter { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty })
+        apps.filter { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty }
     }
     nonisolated static func snapshot(runningPlayers: Set<String>, coverAlreadyHeld held: (source: String, title: String)? = nil) async -> PlayerSnapshot? {
         let nothing = PlayerSnapshot(source: "", title: String(localized: "Nothing playing"), artist: "Music & Spotify", playing: false, artwork: nil)
@@ -81,8 +83,8 @@ enum PlayerAutomation {
             end tell
         end if
         """
-        let hasSpotify = runningPlayers.contains("com.spotify.client")
-        let hasMusic = runningPlayers.contains("com.apple.Music")
+        let hasSpotify = runningPlayers.contains(Self.spotify)
+        let hasMusic = runningPlayers.contains(Self.music)
         let script = ["set sep to ASCII character 31", hasSpotify ? spotifyPlaying : "", hasMusic ? music : "", hasSpotify ? spotifyPaused : "", "return \"\""].joined(separator: "\n")
         let (result, success) = await run(script)
         guard success, !Task.isCancelled else { return nil }
