@@ -31,7 +31,7 @@ import SwiftUI
         let variant = CommandLine.arguments.last!
         try await Task.sleep(for: .milliseconds(1300))
         say("OPENING")
-        if CommandLine.arguments.contains("--sampled") { try await Task.sleep(for: .seconds(8)) }
+        if CommandLine.arguments.contains("--sampled") { try await Task.sleep(for: .seconds(4)) }
         let start = DispatchTime.now().uptimeNanoseconds
         NSApp.activate()
         if variant != "latemenu" { time("menu") { model.prepareWindowCommands?() } }
@@ -43,26 +43,24 @@ import SwiftUI
             hosting.sizingOptions = []; hosting.frame = bounds
             return hosting
         }
+        func rows<V: View>(@ViewBuilder _ view: () -> V) {
+            let form = Form { Section { view() } }.formStyle(.grouped)
+            time("attach") { window.contentView = host(form) }
+        }
         switch variant {
         case "late":
             let hosting = host(AnyView(EmptyView()))
-            time("attach") { window.contentView = hosting; hosting.layoutSubtreeIfNeeded() }
-            time("root") { hosting.rootView = AnyView(SettingsView(model: model)) }
-        case "container":
-            let hosting = host(SettingsView(model: model))
-            let container = NSView(frame: bounds)
-            hosting.autoresizingMask = [.width, .height]
-            time("attach") { window.contentView = container; container.addSubview(hosting) }
-        case "bare":
-            let hosting = NSHostingView(rootView: SettingsView(model: model)); hosting.sizingOptions = []
-            time("attach") { window.contentView = hosting }
-        case "sidebar": time("attach") { window.contentView = host(SettingsSidebar(model: model)) }
-        case "empty": time("attach") { window.contentView = host(Text(verbatim: "A").frame(maxWidth: .infinity, maxHeight: .infinity)) }
-        case "form": time("attach") { window.contentView = host(Form { Section { Text(verbatim: "A") } }.formStyle(.grouped)) }
-        case "prelaid":
-            let hosting = host(SettingsView(model: model))
-            time("prelayout") { hosting.layoutSubtreeIfNeeded() }
-            time("attach") { window.contentView = hosting }
+            time("attach") { window.contentView = hosting; hosting.layoutSubtreeIfNeeded(); hosting.rootView = AnyView(SettingsView(model: model)) }
+        case "permissions": model.page = .permissions; time("attach") { window.contentView = host(SettingsView(model: model)) }
+        case "labs": model.page = .labs; time("attach") { window.contentView = host(SettingsView(model: model)) }
+        case "form": rows { Text(verbatim: "A") }
+        case "toggles": rows { ForEach(0..<6, id: \.self) { _ in Toggle(isOn: .constant(true)) { Text(verbatim: "A") } } }
+        case "pickers": rows { ForEach(0..<2, id: \.self) { _ in Picker(selection: .constant(1)) { Text(verbatim: "A").tag(1); Text(verbatim: "B").tag(2) } label: { Text(verbatim: "A") } } }
+        case "buttons": rows { ForEach(0..<3, id: \.self) { _ in LabeledContent { Button {} label: { Text(verbatim: "A") } } label: { Text(verbatim: "A") } } }
+        case "labels": rows { ForEach(0..<10, id: \.self) { _ in SettingsLabel(title: "Open at Login", detail: "Ready when your Mac is.") } }
+        case "header": rows { SettingsPageHeader(symbol: model.page.symbol, tint: model.page.tint, title: .verbatim("A"), detail: .verbatim("B")) }
+        case "lock": time("lock") { _ = LockScreenService.available }
+            time("attach") { window.contentView = host(SettingsView(model: model)) }
         default: time("attach") { window.contentView = host(SettingsView(model: model)) }
         }
         time("layout") { window.contentView?.layoutSubtreeIfNeeded() }
@@ -72,6 +70,7 @@ import SwiftUI
         time("flush") { CATransaction.flush() }
         say("STAGE total \(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6) 0")
         try await Task.sleep(for: .milliseconds(300))
+        if CommandLine.arguments.contains("--sampled") { try await Task.sleep(for: .seconds(14)) }
         window.orderOut(nil)
     }
 }

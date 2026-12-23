@@ -12,9 +12,9 @@ with tempfile.TemporaryDirectory() as temp:
     (root / "Sources/Brim/SettingsDiagnosis.swift").write_bytes((HERE / "SettingsDiagnosis.swift").read_bytes())
     subprocess.run(["./build.sh", "release"], cwd=root, env=dict(os.environ, BRIM_SIGN_IDENTITY="-"), check=True)
     exe = root / "dist/Brim.app/Contents/MacOS/Brim"
-    variants = ("none", "late", "container", "bare", "prelaid", "latemenu", "sidebar", "form", "empty")
+    variants = ("none", "late", "permissions", "labs", "form", "toggles", "pickers", "buttons", "labels", "header", "lock")
     rows = {v: {} for v in variants}
-    for i in range(8):
+    for i in range(7):
         for v in variants:
             with c["measured_process"]([exe, "--smoke-test", "--measure-background", "--variant", v], timeout=30) as p:
                 for line in p.stdout:
