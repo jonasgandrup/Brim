@@ -49,8 +49,9 @@ enum MenuBarClearance {
         guard let items = AXAttributes.read(menuBar, kAXChildrenAttribute) as? [AXUIElement] else { return [] }
         return items.compactMap { item in
             AXUIElementSetMessagingTimeout(item, 0.05)
-            let frame = AXAttributes(item, [kAXPositionAttribute, kAXSizeAttribute])
-            guard let origin = frame?.point(kAXPositionAttribute), let size = frame?.size(kAXSizeAttribute) else { return nil }
+            // Two short reads measured faster here than one request for both.
+            guard let origin = AXAttributes.point(AXAttributes.read(item, kAXPositionAttribute)),
+                  let size = AXAttributes.size(AXAttributes.read(item, kAXSizeAttribute)) else { return nil }
             return CGRect(origin: origin, size: size)
         }
     }

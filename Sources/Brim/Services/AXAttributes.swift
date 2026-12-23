@@ -22,17 +22,20 @@ struct AXAttributes {
         guard let batch else { return Self.read(element, key) }
         return keys.firstIndex(of: key).map { batch[$0] }
     }
-    func point(_ key: String) -> CGPoint? {
+    func point(_ key: String) -> CGPoint? { Self.point(self[key]) }
+    func size(_ key: String) -> CGSize? { Self.size(self[key]) }
+
+    static func point(_ value: CFTypeRef?) -> CGPoint? {
         var point = CGPoint.zero
-        return value(key).map { AXValueGetValue($0, .cgPoint, &point) } == true ? point : nil
+        return geometry(value).map { AXValueGetValue($0, .cgPoint, &point) } == true ? point : nil
     }
-    func size(_ key: String) -> CGSize? {
+    static func size(_ value: CFTypeRef?) -> CGSize? {
         var size = CGSize.zero
-        return value(key).map { AXValueGetValue($0, .cgSize, &size) } == true ? size : nil
+        return geometry(value).map { AXValueGetValue($0, .cgSize, &size) } == true ? size : nil
     }
     /// A missing attribute comes back in a batch as an error of this same type, which then holds no point or size.
-    private func value(_ key: String) -> AXValue? {
-        guard let value = self[key], CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+    private static func geometry(_ value: CFTypeRef?) -> AXValue? {
+        guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
         return unsafeDowncast(value, to: AXValue.self)
     }
 
