@@ -75,6 +75,8 @@ final class FileShelf {
     @ObservationIgnored private var cachedIndexes: [Int]?
     private(set) var selectionRevision = 0
     private var checkedSelection: [URL]?
+    /// Asked with the check above rather than while drawing: it makes a sharing service, which asks the system.
+    private(set) var canAirDrop = false
     private func invalidateSelection() {
         cachedIndexes = nil
         checkedSelection = nil
@@ -118,6 +120,7 @@ final class FileShelf {
         let available = await ShelfFile.accessible(urls)
         guard !Task.isCancelled, revision == selectionRevision else { return }
         if checkedSelection != available { checkedSelection = available }
+        canAirDrop = actions.canAirDrop(available)
     }
 
     func select(_ urls: Set<URL>) {
@@ -280,7 +283,7 @@ struct FileShelfView: View {
                     }
                     Menu {
                         Button("AirDrop…", systemImage: "dot.radiowaves.up.forward") { shelf.actions.airDrop() }
-                            .disabled(!shelf.actions.canAirDrop(selection))
+                            .disabled(!shelf.canAirDrop)
                         Button("Compress…", systemImage: "doc.zipper") { shelf.actions.chooseArchiveDestination() }
                         Button("Copy Files", systemImage: "doc.on.doc") { shelf.actions.copy() }
                         Button("Copy Path", systemImage: "link") { shelf.actions.copyPaths() }

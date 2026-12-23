@@ -1,5 +1,4 @@
 import AppKit
-import ImageIO
 
 /// Notices new macOS screenshots through Spotlight, so Brim never reads or polls a folder itself.
 /// Screenshots already on disk are ignored, and only files that appear while this is running are reported.
@@ -12,7 +11,9 @@ import ImageIO
     func start() {
         guard query == nil else { return }
         let query = NSMetadataQuery()
-        query.predicate = NSPredicate(format: "kMDItemIsScreenCapture == 1")
+        // Years of old screenshots would otherwise be gathered, held and kept up to date, only to be ignored. A day's
+        // margin outlasts a corrected clock. By creation date, so marking up an old one doesn't make it news.
+        query.predicate = NSPredicate(format: "kMDItemIsScreenCapture == 1 && kMDItemFSCreationDate >= %@", Date(timeIntervalSinceNow: -86_400) as NSDate)
         query.searchScopes = [NSMetadataQueryUserHomeScope]
         query.notificationBatchingInterval = 0.25
         observers.append(NotificationCenter.default.addObserver(forName: .NSMetadataQueryDidFinishGathering, object: query, queue: .main) { [weak self] _ in
@@ -52,17 +53,6 @@ import ImageIO
     /// A small preview. A PNG carries none of its own, so the whole screenshot is decoded for it: that's done off the
     /// main thread, so the island doesn't stall as it opens.
     static func thumbnail(for url: URL, maxPixels: Int = 320) async -> NSImage? {
-        let made = await Task.detached(priority: .userInitiated) { () -> ScreenshotThumbnail? in
-            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-            let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                                            kCGImageSourceCreateThumbnailWithTransform: true,
-                                            kCGImageSourceThumbnailMaxPixelSize: maxPixels]
-            return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map(ScreenshotThumbnail.init)
-        }.value
-        guard let image = made?.image else { return nil }
-        return NSImage(cgImage: image, size: NSSize(width: image.width / 2, height: image.height / 2))
+        await ImageThumbnail.load(url, maxPixels: maxPixels).map(ImageThumbnail.wrap)
     }
 }
-
-/// A finished CGImage is immutable, so handing it back from the decoding thread is safe.
-private struct ScreenshotThumbnail: @unchecked Sendable { let image: CGImage }

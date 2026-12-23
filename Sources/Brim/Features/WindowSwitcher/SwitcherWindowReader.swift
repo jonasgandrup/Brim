@@ -28,11 +28,6 @@ extension SwitcherOrder {
 }
 
 enum SwitcherWindowReader {
-    static func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else { return nil }
-        return value
-    }
     /// Plain window data read off the main thread; Accessibility calls can stall on unresponsive apps.
     struct RawWindow: @unchecked Sendable {
         let element: AXUIElement
@@ -43,54 +38,26 @@ enum SwitcherWindowReader {
         let windowID: CGWindowID?
     }
 
-    private enum Field: Int, CaseIterable {
-        case subrole, minimized, position, size, title
-
-        var key: String {
-            switch self {
-            case .subrole: kAXSubroleAttribute
-            case .minimized: kAXMinimizedAttribute
-            case .position: kAXPositionAttribute
-            case .size: kAXSizeAttribute
-            case .title: kAXTitleAttribute
-            }
-        }
-    }
+    private static let fields = [kAXSubroleAttribute, kAXMinimizedAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXTitleAttribute]
 
     private static func scan(pids: [pid_t], includeMinimized: Bool) -> [RawWindow] {
-        let keys = Field.allCases.map(\.key)
-        let attributes = keys as CFArray
         var result: [RawWindow] = []
         for pid in pids {
             guard !Task.isCancelled else { return [] }
             let application = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(application, 0.06)
-            guard let elements = attribute(application, kAXWindowsAttribute) as? [AXUIElement] else { continue }
+            guard let elements = AXAttributes.read(application, kAXWindowsAttribute) as? [AXUIElement] else { continue }
             for element in elements {
                 guard !Task.isCancelled else { return [] }
-                // One IPC for all five fields. Some providers only implement individual reads.
                 AXUIElementSetMessagingTimeout(element, 0.06)
-                var values: CFArray?
-                let status = AXUIElementCopyMultipleAttributeValues(element, attributes, [], &values)
-                if status == .cannotComplete || status == .invalidUIElement { continue }
-                let batch = values as? [AnyObject]
-                func field(_ field: Field) -> CFTypeRef? {
-                    if status == .success, let batch, batch.count == keys.count { return batch[field.rawValue] }
-                    return attribute(element, field.key)
-                }
-                let subrole = field(.subrole) as? String
+                guard let window = AXAttributes(element, fields) else { continue }
+                let subrole = window[kAXSubroleAttribute] as? String
                 guard subrole == kAXStandardWindowSubrole || subrole == kAXDialogSubrole else { continue }
-                let minimized = field(.minimized) as? Bool ?? false
+                let minimized = window[kAXMinimizedAttribute] as? Bool ?? false
                 if minimized && !includeMinimized { continue }
-                var origin = CGPoint.zero; var size = CGSize.zero
-                if let value = field(.position), CFGetTypeID(value) == AXValueGetTypeID() {
-                    AXValueGetValue(unsafeDowncast(value, to: AXValue.self), .cgPoint, &origin)
-                }
-                if let value = field(.size), CFGetTypeID(value) == AXValueGetTypeID() {
-                    AXValueGetValue(unsafeDowncast(value, to: AXValue.self), .cgSize, &size)
-                }
+                let origin = window.point(kAXPositionAttribute) ?? .zero, size = window.size(kAXSizeAttribute) ?? .zero
                 guard size.width > 80, size.height > 50 else { continue }
-                result.append(RawWindow(element: element, pid: pid, title: field(.title) as? String,
+                result.append(RawWindow(element: element, pid: pid, title: window[kAXTitleAttribute] as? String,
                                         frame: CGRect(origin: origin, size: size), minimized: minimized, windowID: AXWindowNumber.of(element)))
             }
         }

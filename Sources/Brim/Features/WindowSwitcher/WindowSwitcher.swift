@@ -6,7 +6,7 @@ import ScreenCaptureKit
 @MainActor @Observable
 final class SwitcherWindow: Identifiable {
     let id = UUID()
-    let element: AXUIElement
+    private let element: AXUIElement
     let app: NSRunningApplication
     let title: String
     let frame: CGRect
@@ -14,99 +14,12 @@ final class SwitcherWindow: Identifiable {
     /// The window server's number for this window, which pairs it exactly with its screen image.
     let windowID: CGWindowID?
     var thumbnail: NSImage?
+    /// Read once, not each time the tile is drawn.
+    @ObservationIgnored lazy var icon = app.icon
+    @ObservationIgnored lazy var actions = SwitcherWindowActions(window: element, pid: app.processIdentifier)
     @ObservationIgnored lazy var searchText = SwitcherFilter.Text(title: title, app: app.localizedName ?? "")
     init(element: AXUIElement, app: NSRunningApplication, title: String, frame: CGRect, minimized: Bool, windowID: CGWindowID? = nil) {
         self.element = element; self.app = app; self.title = title; self.frame = frame; self.minimized = minimized; self.windowID = windowID
-    }
-}
-
-/// The panel is as wide as its windows, like the system's app switcher, and scrolls only past the screen's width.
-enum SwitcherLayout {
-    static let tile = CGSize(width: 150, height: 94)
-    static let tileInset: CGFloat = 7
-    static let spacing: CGFloat = 2
-    static let padding: CGFloat = 8
-    static let labelHeight: CGFloat = 30
-    /// A lone window still needs room to name itself.
-    static let minimumWidth: CGFloat = 300
-    static func panelSize(count: Int, available: CGFloat) -> CGSize {
-        let items = CGFloat(max(0, count))
-        let row = items * (tile.width + tileInset * 2) + max(0, items - 1) * spacing + padding * 2
-        return CGSize(width: min(available, max(minimumWidth, row)), height: padding + tile.height + tileInset * 2 + labelHeight)
-    }
-}
-
-/// The switcher's key tap, on a thread of its own. Every key pressed on the Mac passes through it, so while the
-/// switcher is closed everything but its shortcut goes straight on, without waiting for Brim's main thread.
-final class SwitcherKeyTap: @unchecked Sendable {
-    /// Handed between the tap's thread and the main thread while the other one waits, so never touched by both at once.
-    private struct Handoff<Value>: @unchecked Sendable { let value: Value }
-    /// Tab with the switcher's modifier, and no other modifier.
-    static func isTrigger(code: Int64, flags: CGEventFlags, modifier: CGEventFlags) -> Bool {
-        code == 48 && flags.contains(modifier)
-            && ![CGEventFlags.maskCommand, .maskAlternate, .maskControl].contains { $0 != modifier && flags.contains($0) }
-    }
-    private let lock = NSLock()
-    private var engaged = false
-    private var modifier = CGEventFlags.maskCommand
-    private var port: CFMachPort?
-    private var runLoop: CFRunLoop?
-    /// On the main thread: the shortcut, and every key while the switcher is in use.
-    private let handler: @MainActor (CGEventType, CGEvent) -> Bool
-    private let onDisabled: @MainActor () -> Void
-    init(handler: @escaping @MainActor (CGEventType, CGEvent) -> Bool, onDisabled: @escaping @MainActor () -> Void) {
-        self.handler = handler; self.onDisabled = onDisabled
-    }
-    var running: Bool { lock.withLock { port != nil } }
-    func update(engaged: Bool, modifier: CGEventFlags) { lock.withLock { self.engaged = engaged; self.modifier = modifier } }
-
-    /// False when macOS refuses the tap (Accessibility or Input Monitoring is off).
-    func start() -> Bool {
-        guard !running else { return true }
-        let mask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue) | (1 << CGEventType.flagsChanged.rawValue)
-        let callback: CGEventTapCallBack = { _, type, event, context in
-            guard let context else { return Unmanaged.passUnretained(event) }
-            return Unmanaged<SwitcherKeyTap>.fromOpaque(context).takeUnretainedValue().receive(type: type, event: event) ? nil : Unmanaged.passUnretained(event)
-        }
-        guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
-            eventsOfInterest: CGEventMask(mask), callback: callback, userInfo: Unmanaged.passUnretained(self).toOpaque()),
-              let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0) else { return false }
-        lock.withLock { self.port = port }
-        let ready = DispatchSemaphore(value: 0)
-        let handoff = Handoff(value: (port, source))
-        let thread = Thread { [self] in
-            let (port, source) = handoff.value
-            let loop = CFRunLoopGetCurrent()
-            CFRunLoopAddSource(loop, source, .commonModes)
-            lock.withLock { runLoop = loop }
-            ready.signal()
-            CGEvent.tapEnable(tap: port, enable: true)
-            // Returns once the tap is invalidated and its source leaves the run loop.
-            CFRunLoopRun()
-        }
-        thread.name = "Brim key tap"; thread.qualityOfService = .userInteractive
-        thread.start()
-        ready.wait()
-        return true
-    }
-    func stop() {
-        let (port, loop) = lock.withLock { () -> (CFMachPort?, CFRunLoop?) in
-            defer { self.port = nil; self.runLoop = nil }
-            return (self.port, self.runLoop)
-        }
-        if let port { CGEvent.tapEnable(tap: port, enable: false); CFMachPortInvalidate(port) }
-        if let loop { CFRunLoopStop(loop) }
-    }
-    private func receive(type: CGEventType, event: CGEvent) -> Bool {
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let port = lock.withLock({ port }) { CGEvent.tapEnable(tap: port, enable: true) }
-            DispatchQueue.main.async { [onDisabled] in MainActor.assumeIsolated { onDisabled() } }
-            return false
-        }
-        let (engaged, modifier) = lock.withLock { (self.engaged, self.modifier) }
-        guard engaged || (type == .keyDown && Self.isTrigger(code: event.getIntegerValueField(.keyboardEventKeycode), flags: event.flags, modifier: modifier)) else { return false }
-        let handoff = Handoff(value: event)
-        return DispatchQueue.main.sync { MainActor.assumeIsolated { handler(type, handoff.value) } }
     }
 }
 
@@ -130,6 +43,8 @@ final class WindowSwitcher {
     private var panel: NSPanel?
     @ObservationIgnored private var keyTap: SwitcherKeyTap?
     private var captureTask: Task<Void, Never>?
+    /// Bringing the last chosen window forward. A newer choice ends it, so a slow app can't come up over it later.
+    @ObservationIgnored private var raiseTask: Task<Void, Never>?
     private var preferences: Preferences?
     /// Keys whose press the switcher kept, so their release is kept from the app too, and no other release is.
     private var swallowedKeys: Set<Int64> = [] { didSet { syncKeyTap() } }
@@ -233,7 +148,7 @@ final class WindowSwitcher {
             switch code {
             case 44, 3: searching = true; query = ""; selected = 0; return true   // "/" or F
             case 12: closeSelected(app: true); return true                          // Q quits the app
-            case 13: Task { @MainActor in self.closeSelected(app: false) }; return true // W closes the window
+            case 13: closeSelected(app: false); return true                         // W closes the window
             case 4: hideSelectedApp(); return true                                  // H hides the app
             default: break
             }
@@ -277,15 +192,8 @@ final class WindowSwitcher {
             target.app.terminate()
             windows.removeAll { $0.app.processIdentifier == target.app.processIdentifier }
         } else {
-            var value: CFTypeRef?
-            AXUIElementSetMessagingTimeout(target.element, 0.25)
-            if AXUIElementCopyAttributeValue(target.element, kAXCloseButtonAttribute as CFString, &value) == .success,
-               let value, CFGetTypeID(value) == AXUIElementGetTypeID() {
-                // The button is an element of its own with the default six-second wait; a slow close can't hold Brim up.
-                let button = unsafeDowncast(value, to: AXUIElement.self)
-                AXUIElementSetMessagingTimeout(button, 0.25)
-                AXUIElementPerformAction(button, kAXPressAction as CFString)
-            }
+            let actions = target.actions
+            Task { await actions.close() }
             windows.removeAll { $0.id == target.id }
         }
         afterRemoval()
@@ -407,107 +315,25 @@ final class WindowSwitcher {
         // Reconfiguring a disabled switcher must not release another transition's hold.
         if visible { visible = false; onVisibilityChanged(false) }
         panel?.orderOut(nil); panel = nil; captureTask?.cancel(); windows.removeAll()
-        // Return arrives inside the key tap, where Accessibility calls would hold every key on the Mac.
-        if let target { Task { @MainActor in self.bringForward(target) } }
+        if let target { bringForward(target) }
     }
     /// Since macOS 14 an app in the background can have `activate()` declined, so the app is also asked to come
     /// forward through Accessibility. It can then put its own last window on top, so that's checked once it settles.
     private func bringForward(_ target: SwitcherWindow) {
-        let element = target.element
-        let app = target.app
-        let application = AXUIElementCreateApplication(app.processIdentifier)
-        // A hung app answers nothing: wait briefly, not the six-second default, as this runs on the main thread.
-        AXUIElementSetMessagingTimeout(element, 0.25); AXUIElementSetMessagingTimeout(application, 0.25)
-        func raise() {
-            AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
-            AXUIElementPerformAction(element, kAXRaiseAction as CFString)
-        }
-        if app.isHidden { app.unhide() }
-        if target.minimized { AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) }
-        AXUIElementSetAttributeValue(application, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-        raise()
-        app.activate()
-        Task { @MainActor in
+        let app = target.app, actions = target.actions
+        raiseTask?.cancel()
+        raiseTask = Task { @MainActor in
+            if app.isHidden { app.unhide() }
+            await actions.bringForward(restoring: target.minimized)
+            guard !Task.isCancelled else { return }
+            app.activate()
             for delay in [80, 200] {
                 try? await Task.sleep(for: .milliseconds(delay))
+                guard !Task.isCancelled else { return }
                 guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { continue }
-                if let focused = SwitcherWindowReader.attribute(application, kAXFocusedWindowAttribute), CFEqual(focused, element) { return }
-                raise()
+                if await actions.raiseUnlessFocused() { return }
             }
         }
-    }
-}
-
-/// Windows speak for themselves, as apps do in the system's switcher: a soft highlight and one name, the selected one's.
-/// The keys are listed in Settings rather than on a panel that's only seen for a moment.
-struct SwitcherView: View {
-    @Bindable var controller: WindowSwitcher
-    private var selectedTitle: String? {
-        controller.shown.indices.contains(controller.selected) ? controller.shown[controller.selected].title : nil
-    }
-    var body: some View {
-        VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                GeometryReader { geometry in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: SwitcherLayout.spacing) {
-                            ForEach(Array(controller.shown.enumerated()), id: \.element.id) { index, window in
-                                Button { controller.choose(index) } label: {
-                                    SwitcherTile(window: window, selected: controller.selected == index)
-                                }.buttonStyle(.plain).id(index)
-                            }
-                        }.frame(minWidth: geometry.size.width)
-                    }
-                }.frame(height: SwitcherLayout.tile.height + SwitcherLayout.tileInset * 2)
-                .onAppear { proxy.scrollTo(controller.selected, anchor: .center) }
-                .onChange(of: controller.selected) { _, selection in withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(selection, anchor: .center) } }
-            }
-            caption
-                .font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
-                .padding(.horizontal, 12)
-                .frame(height: SwitcherLayout.labelHeight)
-        }
-        .padding([.horizontal, .top], SwitcherLayout.padding)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
-    }
-    @ViewBuilder private var caption: some View {
-        if controller.searching {
-            Label(controller.query.isEmpty ? String(localized: "Type to search") : controller.query, systemImage: "magnifyingglass")
-                .foregroundStyle(controller.query.isEmpty ? .secondary : .primary)
-        } else if let selectedTitle {
-            Text(verbatim: selectedTitle)
-        }
-    }
-}
-
-private struct SwitcherTile: View {
-    let window: SwitcherWindow
-    let selected: Bool
-    private var appName: String { window.app.localizedName ?? String(localized: "Application") }
-    var body: some View {
-        Group {
-            if let thumbnail = window.thumbnail {
-                Image(nsImage: thumbnail).resizable().scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(alignment: .bottomTrailing) {
-                        if let icon = window.app.icon {
-                            Image(nsImage: icon).resizable().frame(width: 28, height: 28).offset(x: 6, y: 6)
-                        }
-                    }
-            } else if let icon = window.app.icon {
-                // No preview to show, or a minimized window: the app's icon says enough, and fades when it's put away.
-                Image(nsImage: icon).resizable().frame(width: 52, height: 52).opacity(window.minimized ? 0.6 : 1)
-            }
-        }
-        .frame(width: SwitcherLayout.tile.width, height: SwitcherLayout.tile.height)
-        .padding(SwitcherLayout.tileInset)
-        .background(selected ? Color.primary.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: "\(appName), \(window.title)"))
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

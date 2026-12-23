@@ -178,7 +178,7 @@ private func runBrimCommand(_ arguments: [String], brimRunning: Bool = true) thr
     #expect(!shelf.add(.text("Overflow")))
 }
 
-@Test @MainActor func imagePinsShowASmallPreviewAndStayOnDiskUntilUsed() throws {
+@Test @MainActor func imagePinsShowASmallPreviewAndStayOnDiskUntilUsed() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("BrimPins-\(UUID())")
     defer { try? FileManager.default.removeItem(at: directory) }
     let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1200, pixelsHigh: 600, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 4800, bitsPerPixel: 32))
@@ -186,16 +186,24 @@ private func runBrimCommand(_ arguments: [String], brimRunning: Bool = true) thr
     let shelf = ClipboardShelf()
     #expect(shelf.add(.image(png)))
     let pin = try #require(shelf.pins.first)
-    let preview = try #require(shelf.thumbnail(for: pin))
-    #expect(max(preview.size.width, preview.size.height) <= 108)
-    #expect(shelf.thumbnail(for: pin) === preview)
+    func preview(_ shelf: ClipboardShelf, _ pin: ClipboardPin) -> NSImage? {
+        if case .image(let image) = shelf.preview(for: pin) { image } else { nil }
+    }
+    // Drawing never decodes: the card waits for its picture.
+    guard case .loading = shelf.preview(for: pin) else { Issue.record("The preview should still be loading"); return }
+    await shelf.loadPreviews()
+    let first = try #require(preview(shelf, pin))
+    #expect(max(first.size.width, first.size.height) <= 108)
+    await shelf.loadPreviews()
+    #expect(preview(shelf, pin) === first)
     let store = ClipboardPinStore(directory: directory)
     try store.save(shelf.pins)
     let restored = ClipboardShelf()
     restored.restore(from: store)
     let saved = try #require(restored.pins.first)
     #expect(saved.payload == pin.payload)
-    #expect(restored.thumbnail(for: saved) != nil)
+    await restored.loadPreviews()
+    #expect(preview(restored, saved) != nil)
     restored.remove(saved)
     #expect(restored.pins.isEmpty)
 }

@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
-import ImageIO
 
 extension ClipboardPin {
     var title: String {
@@ -52,16 +51,23 @@ extension ClipboardPinStore {
             }
         }
     }
-    /// Small previews of image pins, made once rather than decoding the full image on every redraw.
-    @ObservationIgnored private var thumbnails: [ClipboardPin.ID: NSImage] = [:]
-    func thumbnail(for pin: ClipboardPin) -> NSImage? {
-        if let image = thumbnails[pin.id] { return image }
-        guard case .image(let data) = pin.payload, let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                  kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 216] as CFDictionary) else { return nil }
-        let thumbnail = NSImage(cgImage: image, size: NSSize(width: image.width / 2, height: image.height / 2))
-        thumbnails[pin.id] = thumbnail
-        return thumbnail
+    enum Preview { case symbol, loading, image(NSImage) }
+    /// Small previews of image pins, made once. An image that can't be drawn stays recorded, as nil.
+    private var thumbnails: [ClipboardPin.ID: NSImage?] = [:]
+    func preview(for pin: ClipboardPin) -> Preview {
+        guard case .image = pin.payload else { return .symbol }
+        guard let known = thumbnails[pin.id] else { return .loading }
+        return known.map(Preview.image) ?? .symbol
+    }
+    /// One at a time: a full-size original can take a hundred megabytes while it's being decoded.
+    func loadPreviews() async {
+        for pin in pins {
+            guard case .image(let data) = pin.payload, thumbnails[pin.id] == nil else { continue }
+            let image = await ImageThumbnail.load(data, maxPixels: 216)
+            // Removed while it was decoded: nothing would ever clear it again.
+            if pins.contains(where: { $0.id == pin.id }) { thumbnails.updateValue(image.map(ImageThumbnail.wrap), forKey: pin.id) }
+            if Task.isCancelled { return }
+        }
     }
     @ObservationIgnored private var store: ClipboardPinStore?
     private let writer = ClipboardWriter()
@@ -229,15 +235,18 @@ struct ClipboardShelfView: View {
             }
             if let message = shelf.message { Text(message).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1) }
         }.foregroundStyle(.white)
+        .task(id: shelf.pins.map(\.id)) { await shelf.loadPreviews() }
     }
     /// The pin itself is the button, so it needn't say "Copy": a click copies, and a checkmark says it worked.
     private func card(_ pin: ClipboardPin) -> some View {
         let copied = shelf.justCopied == pin.id
         return VStack(alignment: .leading, spacing: 6) {
-            if let image = shelf.thumbnail(for: pin) {
+            switch shelf.preview(for: pin) {
+            case .loading: Color.clear.frame(width: 94, height: 54)
+            case .image(let image):
                 Image(nsImage: image).resizable().scaledToFit().frame(width: 94, height: 54).opacity(copied ? 0.35 : 1)
                     .overlay { if copied { Image(systemName: "checkmark").font(.system(size: 18, weight: .semibold)).foregroundStyle(.green) } }
-            } else {
+            case .symbol:
                 Image(systemName: copied ? "checkmark" : pin.symbol).font(.system(size: 14, weight: .medium))
                     .foregroundStyle(copied ? Color.green : pin.symbol == "link" ? Color.blue : .white.opacity(0.55))
                     .contentTransition(.symbolEffect(.replace))

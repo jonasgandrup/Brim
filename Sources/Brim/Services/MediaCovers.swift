@@ -1,5 +1,4 @@
 import AppKit
-import ImageIO
 
 /// Covers already seen this session, so going back to a track shows its cover at once instead of the app icon
 /// while it's fetched again. Small and memory-only.
@@ -25,7 +24,7 @@ struct MediaCoverCache {
 enum MediaCover {
     // 60 points at 2x, with room for the opening spring. Keep all 24 cache entries.
     static let maxPixels = 128
-    static func image(_ data: Data) -> NSImage? { thumbnail(data).map(wrap) }
+    static func image(_ data: Data) -> NSImage? { thumbnail(data).map(ImageThumbnail.wrap) }
 
     static func decode(_ encoded: String) -> CGImage? {
         // Reject oversized covers before allocating the decoded buffer. Padding
@@ -36,15 +35,5 @@ enum MediaCover {
         return thumbnail(data)
     }
 
-    static func thumbnail(_ data: Data) -> CGImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                  kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true,
-                  kCGImageSourceThumbnailMaxPixelSize: maxPixels] as CFDictionary) else { return nil }
-        return image
-    }
-
-    static func wrap(_ image: CGImage) -> NSImage {
-        NSImage(cgImage: image, size: NSSize(width: CGFloat(image.width) / 2, height: CGFloat(image.height) / 2))
-    }
+    static func thumbnail(_ data: Data) -> CGImage? { ImageThumbnail.make(from: data, maxPixels: maxPixels) }
 }

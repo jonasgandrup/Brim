@@ -44,24 +44,14 @@ enum MenuBarClearance {
         // Asked on the main thread as the pointer arrives, so a stuck app can't hold the pointer up for long. The
         // timeout belongs to each element, not to what it hands back, so every one gets it.
         AXUIElementSetMessagingTimeout(application, 0.05)
-        var bar: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(application, kAXMenuBarAttribute as CFString, &bar) == .success, let bar,
-              CFGetTypeID(bar) == AXUIElementGetTypeID() else { return [] }
-        let menuBar = unsafeDowncast(bar, to: AXUIElement.self)
+        guard let menuBar = AXAttributes.element(application, kAXMenuBarAttribute) else { return [] }
         AXUIElementSetMessagingTimeout(menuBar, 0.05)
-        var children: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(menuBar, kAXChildrenAttribute as CFString, &children) == .success,
-              let items = children as? [AXUIElement] else { return [] }
+        guard let items = AXAttributes.read(menuBar, kAXChildrenAttribute) as? [AXUIElement] else { return [] }
         return items.compactMap { item in
             AXUIElementSetMessagingTimeout(item, 0.05)
-            var position: CFTypeRef?, size: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(item, kAXPositionAttribute as CFString, &position) == .success, let position,
-                  AXUIElementCopyAttributeValue(item, kAXSizeAttribute as CFString, &size) == .success, let size,
-                  CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
-            var origin = CGPoint.zero, extent = CGSize.zero
-            AXValueGetValue(unsafeDowncast(position, to: AXValue.self), .cgPoint, &origin)
-            AXValueGetValue(unsafeDowncast(size, to: AXValue.self), .cgSize, &extent)
-            return CGRect(origin: origin, size: extent)
+            let frame = AXAttributes(item, [kAXPositionAttribute, kAXSizeAttribute])
+            guard let origin = frame?.point(kAXPositionAttribute), let size = frame?.size(kAXSizeAttribute) else { return nil }
+            return CGRect(origin: origin, size: size)
         }
     }
 }

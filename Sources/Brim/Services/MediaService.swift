@@ -362,7 +362,7 @@ final class MediaService {
             if artwork == nil || trackChanged(value) {
                 let thumbnail = await Task.detached(priority: .userInitiated) { MediaCover.decode(encoded) }.value
                 guard stillWanted(currentGeneration, selection) else { return }
-                prepared = thumbnail.map(MediaCover.wrap)
+                prepared = thumbnail.map(ImageThumbnail.wrap)
             }
         }
         // A player just chosen shows what it has straight away, even nothing.
@@ -452,7 +452,7 @@ final class MediaService {
         let coverChanged = trackChanged(snapshot)
         let samePlayer = nextSource == source && nextPath == playerPath
         let hadCover = samePlayer && (artwork != nil || coverOnItsWay)
-        let incoming = coverChanged || artwork == nil ? prepared ?? snapshot.artwork.flatMap(MediaCover.decode).map(MediaCover.wrap) : nil
+        let incoming = coverChanged || artwork == nil ? prepared ?? snapshot.artwork.flatMap(MediaCover.decode).map(ImageThumbnail.wrap) : nil
         if coverChanged {
             retriedMissingCover = false
             seekTask?.cancel(); invalidateScrub()
@@ -507,7 +507,7 @@ final class MediaService {
     private static func prepareCover(_ data: Data?) async -> NSImage? {
         guard let data, !Task.isCancelled else { return nil }
         let thumbnail = await Task.detached(priority: .userInitiated) { MediaCover.thumbnail(data) }.value
-        return thumbnail.map(MediaCover.wrap)
+        return thumbnail.map(ImageThumbnail.wrap)
     }
     private func loadArtworkIfNeeded() {
         guard playerAccess, artwork == nil, let source, ["com.apple.Music", "com.spotify.client"].contains(source) else { return }
