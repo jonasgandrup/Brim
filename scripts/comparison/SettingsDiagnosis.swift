@@ -43,9 +43,10 @@ import SwiftUI
             hosting.sizingOptions = []; hosting.frame = bounds
             return hosting
         }
-        func rows<V: View>(@ViewBuilder _ view: () -> V) {
-            let form = Form { Section { view() } }.formStyle(.grouped)
-            time("attach") { window.contentView = host(form) }
+        @MainActor func rows(@ViewBuilder _ view: @MainActor () -> some View) {
+            let content = AnyView(view())
+            let hosting = host(AnyView(Form { Section { content } }.formStyle(.grouped)))
+            time("attach") { window.contentView = hosting }
         }
         switch variant {
         case "late":
