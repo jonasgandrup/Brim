@@ -24,7 +24,6 @@ on:
           - idle
           - island-memory
           - responsiveness
-          - settings-diagnosis
       baseline:
         description: Base commit SHA for main or focused comparisons (blank uses origin/main)
         type: string
@@ -86,7 +85,6 @@ jobs:
             echo "Use a full commit SHA for the baseline."
             exit 1
           fi
-          if [[ "$MODE" == settings-diagnosis ]]; then exec python3 scripts/comparison/settings-diagnosis.py; fi
           args=(--rounds 2 --base "${BASELINE:-origin/main}")
           if [[ "$MODE" != main ]]; then args+=(--mode "$MODE"); fi
           python3 scripts/comparison/regression.py "${args[@]}"
